@@ -366,6 +366,14 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Logo (if available)
+try:
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        st.image("logo.png", width=200)
+except:
+    pass  # Logo file not found - skip without error
+
 # Header
 st.markdown('<div class="main-header">⚖️ BWPrather Law - Monthly Billing Processor</div>', unsafe_allow_html=True)
 
@@ -725,8 +733,12 @@ with tab1:
 
     st.markdown("---")
 
-    # Process Billing Button
-    st.subheader("Step 3: Process Monthly Billing")
+    # Step 3: Check Billing Data
+    st.subheader("Step 3: Check Billing Data in Google Sheets")
+
+    st.markdown("""
+    **Before processing billing, review your data in Google Sheets:**
+    """)
 
     # Big prominent link button
     st.link_button(
@@ -735,6 +747,23 @@ with tab1:
         use_container_width=True,
         type="primary"
     )
+
+    with st.expander("📋 What to Check in Google Sheets"):
+        st.markdown("""
+        **Review these sheets:**
+
+        1. **Email_Raw** - Verify all emails extracted correctly
+        2. **ReviewQueue_Emails** - Add any important unmatched contacts to Contacts sheet
+        3. **Contacts** - Ensure all active clients/contacts are listed with Active='Y'
+        4. **Control_Panel** - Set InvoiceStartDate and InvoiceEndDate for billing period
+
+        **After checking, proceed to Step 4 below.**
+        """)
+
+    st.markdown("---")
+
+    # Step 4: Process Billing Button
+    st.subheader("Step 4: Process Monthly Billing")
 
     st.markdown('<div class="info-box" style="background-color: #fff3cd; border-left: 4px solid #ffc107; padding: 1rem; margin: 1rem 0;">', unsafe_allow_html=True)
     st.markdown("""
@@ -1307,12 +1336,18 @@ with tab3:
 
     ### Credits
 
-    System rebuilt by Claude Code
-    - Python processing (no complex formulas)
-    - Reliable and maintainable
-    - CPA-ready architecture
+    **Created by:** David Bezar with Claude Code
+
+    **Contact Information:**
+    - Email: david@kaizeniva.com
+    - Phone: (949) 243-0088
+
+    **Technical Details:**
+    - Python-based processing (no complex formulas)
+    - Reliable and maintainable architecture
+    - CPA-ready data structure
     """)
 
 # Footer
 st.markdown("---")
-st.caption("⚖️ BWPrather Law Billing System v2.0 | Designed for simplicity and accuracy")
+st.caption("⚖️ BWPrather Law Billing System v2.0 | Created by David Bezar with Claude Code | david@kaizeniva.com | (949) 243-0088")
