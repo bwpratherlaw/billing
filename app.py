@@ -14,6 +14,21 @@ import os
 import imaplib
 import email
 from email.header import decode_header
+from reportlab.lib.pagesizes import letter
+from reportlab.lib import colors
+from reportlab.lib.units import inch
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT, TA_LEFT
+from reportlab.pdfgen import canvas
+from PIL import Image
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.application import MIMEApplication
 
 # Page configuration
 st.set_page_config(
@@ -23,6 +38,8 @@ st.set_page_config(
 )
 
 SPREADSHEET_ID = "1FWzoQbKiEVUte7nErU991BURNXwvmyvucqSwQBnNS_g"
+INVOICES_FOLDER_ID = "1H45lTC1KDI0gGQsAojXJFvyLkj-49q1f"  # Google Drive folder for invoices
+ARCHIVE_FOLDER_ID = "1ZgutMF0SY5GZB5tbshf47YejzEM9tu3K"  # Google Drive folder for archives
 
 # Helper function to get credentials (works both locally and in cloud)
 def get_credentials_file():
@@ -332,6 +349,370 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
 
     except Exception as e:
         return [], str(e), debug_info
+
+def get_drive_service():
+    """Get Google Drive service using same credentials as Sheets"""
+    try:
+        creds_file, auth_file = get_credentials_file()
+
+        # Load credentials from authorized_user.json
+        if os.path.exists(auth_file):
+            with open(auth_file, 'r') as f:
+                creds_data = json.load(f)
+
+            creds = Credentials(
+                token=creds_data.get('token'),
+                refresh_token=creds_data.get('refresh_token'),
+                token_uri=creds_data.get('token_uri'),
+                client_id=creds_data.get('client_id'),
+                client_secret=creds_data.get('client_secret'),
+                scopes=creds_data.get('scopes')
+            )
+        else:
+            # Use credentials.json to create credentials
+            from google.auth.transport.requests import Request
+            from google_auth_oauthlib.flow import InstalledAppFlow
+
+            SCOPES = ['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/spreadsheets']
+
+            creds = None
+            if os.path.exists(auth_file):
+                creds = Credentials.from_authorized_user_file(auth_file, SCOPES)
+
+            if not creds or not creds.valid:
+                if creds and creds.expired and creds.refresh_token:
+                    creds.refresh(Request())
+                else:
+                    flow = InstalledAppFlow.from_client_secrets_file(creds_file, SCOPES)
+                    creds = flow.run_local_server(port=0)
+
+                with open(auth_file, 'w') as token:
+                    token.write(creds.to_json())
+
+        service = build('drive', 'v3', credentials=creds)
+        return service
+    except Exception as e:
+        st.error(f"Error connecting to Google Drive: {str(e)}")
+        return None
+
+def create_or_get_month_folder(drive_service, parent_folder_id, month_name):
+    """Create or get a folder for the month in Google Drive"""
+    try:
+        # Check if folder already exists
+        query = f"name='{month_name}' and '{parent_folder_id}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        results = drive_service.files().list(q=query, fields='files(id, name)').execute()
+        folders = results.get('files', [])
+
+        if folders:
+            return folders[0]['id']
+        else:
+            # Create new folder
+            folder_metadata = {
+                'name': month_name,
+                'mimeType': 'application/vnd.google-apps.folder',
+                'parents': [parent_folder_id]
+            }
+            folder = drive_service.files().create(body=folder_metadata, fields='id').execute()
+            return folder.get('id')
+    except Exception as e:
+        st.error(f"Error creating/getting month folder: {str(e)}")
+        return None
+
+def upload_pdf_to_drive(drive_service, pdf_buffer, filename, folder_id):
+    """Upload PDF to Google Drive"""
+    try:
+        file_metadata = {
+            'name': filename,
+            'parents': [folder_id]
+        }
+
+        media = MediaIoBaseUpload(pdf_buffer, mimetype='application/pdf', resumable=True)
+        file = drive_service.files().create(
+            body=file_metadata,
+            media_body=media,
+            fields='id, webViewLink'
+        ).execute()
+
+        return file.get('webViewLink')
+    except Exception as e:
+        st.error(f"Error uploading PDF to Drive: {str(e)}")
+        return None
+
+def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, client_info):
+    """
+    Generate a professional PDF invoice for a client
+
+    Args:
+        client_data: Client name string
+        comm_data: List of communication records for this client
+        config: Control_Panel configuration dict
+        letterhead_config: Letterhead settings (email, phone, address, logo)
+        client_info: Client contact information (address, email, phone, represented_by)
+
+    Returns:
+        BytesIO buffer containing the PDF
+    """
+    buffer = io.BytesIO()
+
+    # Create PDF
+    doc = SimpleDocTemplate(buffer, pagesize=letter, topMargin=0.5*inch, bottomMargin=0.5*inch)
+    story = []
+    styles = getSampleStyleSheet()
+
+    # Custom styles matching logo colors (navy blue and professional)
+    title_style = ParagraphStyle(
+        'CustomTitle',
+        parent=styles['Heading1'],
+        fontSize=24,
+        textColor=colors.HexColor('#1f4788'),
+        spaceAfter=6,
+        alignment=TA_CENTER,
+        fontName='Helvetica-Bold'
+    )
+
+    header_style = ParagraphStyle(
+        'CustomHeader',
+        parent=styles['Normal'],
+        fontSize=12,
+        textColor=colors.HexColor('#1f4788'),
+        spaceAfter=12,
+        alignment=TA_CENTER,
+        fontName='Helvetica'
+    )
+
+    client_header_style = ParagraphStyle(
+        'ClientHeader',
+        parent=styles['Normal'],
+        fontSize=14,
+        textColor=colors.HexColor('#1f4788'),
+        spaceAfter=6,
+        fontName='Helvetica-Bold'
+    )
+
+    # Add logo if available
+    if os.path.exists("logo.png"):
+        try:
+            logo = RLImage("logo.png", width=1.5*inch, height=1.5*inch)
+            logo.hAlign = 'CENTER'
+            story.append(logo)
+            story.append(Spacer(1, 0.2*inch))
+        except:
+            pass
+
+    # Law firm name and letterhead
+    story.append(Paragraph("BWPrather Law", title_style))
+
+    letterhead_lines = []
+    if letterhead_config.get('email'):
+        letterhead_lines.append(f"Email: {letterhead_config['email']}")
+    if letterhead_config.get('phone'):
+        letterhead_lines.append(f"Phone: {letterhead_config['phone']}")
+    if letterhead_config.get('address'):
+        letterhead_lines.append(letterhead_config['address'])
+
+    if letterhead_lines:
+        story.append(Paragraph("<br/>".join(letterhead_lines), header_style))
+
+    story.append(Spacer(1, 0.3*inch))
+
+    # Invoice title
+    invoice_title_style = ParagraphStyle(
+        'InvoiceTitle',
+        parent=styles['Heading2'],
+        fontSize=18,
+        textColor=colors.HexColor('#1f4788'),
+        spaceAfter=12,
+        fontName='Helvetica-Bold'
+    )
+    story.append(Paragraph("INVOICE", invoice_title_style))
+    story.append(Spacer(1, 0.2*inch))
+
+    # Invoice details and client info side by side
+    invoice_date = config.get('InvoiceDate', datetime.now().strftime('%Y-%m-%d'))
+    invoice_number = config.get('NextInvoiceNumber', '1001')
+    invoice_start = config.get('InvoiceStartDate', '')
+    invoice_end = config.get('InvoiceEndDate', '')
+
+    # Create two-column layout for invoice info and client info
+    info_data = [
+        [Paragraph(f"<b>Invoice Number:</b> {invoice_number}", styles['Normal']),
+         Paragraph(f"<b>Bill To:</b>", client_header_style)],
+        [Paragraph(f"<b>Invoice Date:</b> {invoice_date}", styles['Normal']),
+         Paragraph(f"{client_info.get('name', client_data)}", styles['Normal'])],
+        [Paragraph(f"<b>Billing Period:</b> {invoice_start} to {invoice_end}", styles['Normal']),
+         Paragraph(f"{client_info.get('address', '')}", styles['Normal']) if client_info.get('address') else Paragraph("", styles['Normal'])],
+        [Paragraph("", styles['Normal']),
+         Paragraph(f"{client_info.get('city_state_zip', '')}", styles['Normal']) if client_info.get('city_state_zip') else Paragraph("", styles['Normal'])],
+        [Paragraph("", styles['Normal']),
+         Paragraph(f"Email: {client_info.get('email', '')}", styles['Normal']) if client_info.get('email') else Paragraph("", styles['Normal'])],
+        [Paragraph("", styles['Normal']),
+         Paragraph(f"Phone: {client_info.get('phone', '')}", styles['Normal']) if client_info.get('phone') else Paragraph("", styles['Normal'])],
+    ]
+
+    if client_info.get('represented_by'):
+        info_data.append([Paragraph("", styles['Normal']),
+                          Paragraph(f"<b>Represented By:</b> {client_info['represented_by']}", styles['Normal'])])
+
+    info_table = Table(info_data, colWidths=[3.5*inch, 3.5*inch])
+    info_table.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('TOPPADDING', (0, 0), (-1, -1), 3),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    story.append(info_table)
+    story.append(Spacer(1, 0.3*inch))
+
+    # Communications table
+    table_data = [
+        [Paragraph("<b>Date/Time</b>", styles['Normal']),
+         Paragraph("<b>Type</b>", styles['Normal']),
+         Paragraph("<b>Direction</b>", styles['Normal']),
+         Paragraph("<b>Contact</b>", styles['Normal']),
+         Paragraph("<b>Minutes</b>", styles['Normal']),
+         Paragraph("<b>Amount</b>", styles['Normal'])]
+    ]
+
+    total_amount = 0
+    total_minutes = 0
+
+    for comm in comm_data:
+        date_time = comm.get('DateTime', '')
+        medium = comm.get('Medium', '')
+        direction = comm.get('Direction', '')
+        contact = comm.get('Contact', '')
+        minutes = comm.get('Minutes', 0)
+        amount = comm.get('Amount', 0)
+
+        total_minutes += minutes
+        total_amount += amount
+
+        table_data.append([
+            Paragraph(str(date_time), styles['Normal']),
+            Paragraph(str(medium), styles['Normal']),
+            Paragraph(str(direction), styles['Normal']),
+            Paragraph(str(contact), styles['Normal']),
+            Paragraph(str(minutes), styles['Normal']),
+            Paragraph(f"${amount:.2f}", styles['Normal'])
+        ])
+
+    # Add totals row
+    table_data.append([
+        Paragraph("<b>TOTAL</b>", styles['Normal']),
+        Paragraph("", styles['Normal']),
+        Paragraph("", styles['Normal']),
+        Paragraph("", styles['Normal']),
+        Paragraph(f"<b>{total_minutes}</b>", styles['Normal']),
+        Paragraph(f"<b>${total_amount:.2f}</b>", styles['Normal'])
+    ])
+
+    comm_table = Table(table_data, colWidths=[1.3*inch, 0.8*inch, 0.9*inch, 1.5*inch, 0.7*inch, 0.9*inch])
+    comm_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+        ('ALIGN', (4, 0), (5, -1), 'RIGHT'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 12),
+        ('FONTSIZE', (0, 1), (-1, -1), 10),
+        ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
+        ('TOPPADDING', (0, 0), (-1, 0), 12),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#e8f0f7')),
+        ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+        ('GRID', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
+        ('BOX', (0, 0), (-1, -1), 2, colors.HexColor('#1f4788')),
+    ]))
+
+    story.append(comm_table)
+    story.append(Spacer(1, 0.4*inch))
+
+    # Payment terms/footer
+    footer_style = ParagraphStyle(
+        'Footer',
+        parent=styles['Normal'],
+        fontSize=10,
+        textColor=colors.HexColor('#666666'),
+        alignment=TA_CENTER
+    )
+
+    story.append(Paragraph("<b>Payment Terms:</b> Due upon receipt", footer_style))
+    story.append(Spacer(1, 0.1*inch))
+    story.append(Paragraph("Thank you for your business", footer_style))
+
+    # Build PDF
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
+
+def send_invoice_email(client_email, client_name, pdf_buffer, filename, config, letterhead_config):
+    """Send invoice email with PDF attachment"""
+    try:
+        # Get Yahoo credentials
+        if "yahoo" in st.secrets:
+            yahoo_email = st.secrets["yahoo"]["email"]
+            yahoo_password = st.secrets["yahoo"]["app_password"]
+        else:
+            yahoo_email = "bwpratherlaw@yahoo.com"
+            yahoo_password = "smew xtzc fqcz jibb"
+
+        # Create message
+        msg = MIMEMultipart()
+        msg['From'] = yahoo_email
+        msg['To'] = client_email
+        msg['Subject'] = f"Invoice - BWPrather Law - {config.get('InvoiceStartDate', '')} to {config.get('InvoiceEndDate', '')}"
+
+        # Email body
+        invoice_date = config.get('InvoiceDate', datetime.now().strftime('%Y-%m-%d'))
+        invoice_number = config.get('NextInvoiceNumber', '1001')
+
+        body = f"""Dear {client_name},
+
+Please find attached your invoice #{invoice_number} for legal services rendered during the period {config.get('InvoiceStartDate', '')} to {config.get('InvoiceEndDate', '')}.
+
+If you have any questions regarding this invoice, please don't hesitate to contact us.
+
+Best regards,
+BWPrather Law
+{letterhead_config.get('email', '')}
+{letterhead_config.get('phone', '')}
+"""
+
+        msg.attach(MIMEText(body, 'plain'))
+
+        # Attach PDF
+        pdf_buffer.seek(0)
+        pdf_attachment = MIMEApplication(pdf_buffer.read(), _subtype='pdf')
+        pdf_attachment.add_header('Content-Disposition', 'attachment', filename=filename)
+        msg.attach(pdf_attachment)
+
+        # Send email
+        server = smtplib.SMTP('smtp.mail.yahoo.com', 587)
+        server.starttls()
+        server.login(yahoo_email, yahoo_password)
+        server.send_message(msg)
+        server.quit()
+
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+def archive_billing_sheet(drive_service, archive_name):
+    """Create a copy of the billing spreadsheet and save to archive folder"""
+    try:
+        # Copy the spreadsheet
+        file_metadata = {
+            'name': archive_name,
+            'parents': [ARCHIVE_FOLDER_ID]
+        }
+
+        copied_file = drive_service.files().copy(
+            fileId=SPREADSHEET_ID,
+            body=file_metadata,
+            fields='id, webViewLink'
+        ).execute()
+
+        return True, copied_file.get('webViewLink'), None
+    except Exception as e:
+        return False, None, str(e)
 
 # Custom CSS for better styling
 st.markdown("""
@@ -1167,6 +1548,466 @@ with tab1:
         **Each sheet has detailed instructions at the top.**
         """)
         st.markdown('</div>', unsafe_allow_html=True)
+
+    # New automated invoice features
+    st.markdown("---")
+    st.subheader("Step 5: Generate & Send Invoices (Automated)")
+
+    st.markdown("""
+    **Generate professional PDF invoices and email them to all clients with one click!**
+
+    The system will:
+    - ✅ Create professional PDF invoices for each client
+    - ✅ Upload PDFs to Google Drive (organized by month)
+    - ✅ Optionally email invoices directly to clients
+    - ✅ Use custom letterhead from Control_Panel settings
+    """)
+
+    col1, col2, col3 = st.columns([1, 1, 1])
+
+    with col1:
+        generate_pdf_button = st.button(
+            "📄 Generate All Invoices (PDF)",
+            type="primary",
+            use_container_width=True,
+            help="Create PDF invoices for all clients and save to Google Drive"
+        )
+
+    with col2:
+        email_invoices_button = st.button(
+            "📧 Generate & Email All Invoices",
+            type="secondary",
+            use_container_width=True,
+            help="Create PDFs and email them to all clients"
+        )
+
+    with col3:
+        archive_button = st.button(
+            "📦 Archive Billing",
+            type="secondary",
+            use_container_width=True,
+            help="Create backup of spreadsheet in Google Drive"
+        )
+
+    # Handle Generate All PDFs
+    if generate_pdf_button:
+        try:
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+
+            status_text.text("🔐 Authenticating...")
+            progress_bar.progress(5)
+
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+
+            # Get Drive service
+            status_text.text("☁️ Connecting to Google Drive...")
+            progress_bar.progress(10)
+            drive_service = get_drive_service()
+
+            if not drive_service:
+                st.error("❌ Could not connect to Google Drive")
+                st.stop()
+
+            # Load config and letterhead
+            status_text.text("⚙️ Loading configuration...")
+            progress_bar.progress(15)
+
+            ws_config = sh.worksheet("Control_Panel")
+            config_data = ws_config.get_all_values()
+            config = {row[0]: row[1] for row in config_data if len(row) >= 2 and row[0] and row[1]}
+
+            # Get letterhead config
+            letterhead_config = {
+                'email': config.get('LetterheadEmail', 'bwpratherlaw@yahoo.com'),
+                'phone': config.get('LetterheadPhone', '949-433-1931'),
+                'address': config.get('LetterheadAddress', '')
+            }
+
+            # Load Comm_Fact data
+            status_text.text("📊 Loading billing data...")
+            progress_bar.progress(20)
+
+            ws_comm = sh.worksheet("Comm_Fact")
+            comm_data = ws_comm.get_all_values()
+
+            if len(comm_data) < 33:
+                st.error("❌ No billing data found. Please run 'Process Monthly Billing' first.")
+                st.stop()
+
+            # Parse data (header at row 32, data starts at row 33)
+            df_comm = pd.DataFrame(comm_data[33:], columns=comm_data[32])
+
+            if df_comm.empty:
+                st.error("❌ No billing data found for this period.")
+                st.stop()
+
+            # Load Contacts for client information
+            status_text.text("👥 Loading contact information...")
+            progress_bar.progress(25)
+
+            ws_contacts = sh.worksheet("Contacts")
+            contacts_data = ws_contacts.get_all_values()
+
+            # Build contact lookup dict (assuming header at row 31, data starts at row 32)
+            contact_lookup = {}
+            for row in contacts_data[32:]:
+                if len(row) >= 11:  # Updated for new address columns
+                    client_name = row[0]  # ClientGroup column
+                    contact_lookup[client_name] = {
+                        'name': client_name,
+                        'email': row[4] if len(row) > 4 else '',
+                        'phone': row[5] if len(row) > 5 else '',
+                        'address': row[7] if len(row) > 7 else '',
+                        'city': row[8] if len(row) > 8 else '',
+                        'state': row[9] if len(row) > 9 else '',
+                        'zip': row[10] if len(row) > 10 else '',
+                        'represented_by': row[11] if len(row) > 11 else ''
+                    }
+
+                    # Build city_state_zip
+                    city_state_zip_parts = []
+                    if row[8]:  # City
+                        city_state_zip_parts.append(row[8])
+                    if row[9]:  # State
+                        city_state_zip_parts.append(row[9])
+                    if row[10]:  # Zip
+                        city_state_zip_parts.append(row[10])
+
+                    contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
+
+            # Get clients
+            clients = df_comm['Client'].unique()
+            clients = [c for c in clients if c and c != '']
+
+            if not clients:
+                st.error("❌ No clients found in billing data.")
+                st.stop()
+
+            # Create month folder
+            status_text.text("📁 Creating month folder in Google Drive...")
+            progress_bar.progress(30)
+
+            invoice_start = config.get('InvoiceStartDate', '')
+            invoice_end = config.get('InvoiceEndDate', '')
+
+            try:
+                from datetime import datetime as dt
+                start_dt = dt.strptime(invoice_start, '%Y-%m-%d')
+                month_name = start_dt.strftime('%Y-%m %B')
+            except:
+                month_name = f"Invoices_{invoice_start}_to_{invoice_end}"
+
+            month_folder_id = create_or_get_month_folder(drive_service, INVOICES_FOLDER_ID, month_name)
+
+            if not month_folder_id:
+                st.error("❌ Could not create month folder in Google Drive")
+                st.stop()
+
+            # Generate PDFs for each client
+            total_clients = len(clients)
+            generated_invoices = []
+
+            for idx, client in enumerate(clients):
+                progress = 30 + int((idx / total_clients) * 60)
+                status_text.text(f"📄 Generating invoice for {client} ({idx+1}/{total_clients})...")
+                progress_bar.progress(progress)
+
+                # Get client's communications
+                client_comm = df_comm[df_comm['Client'] == client].to_dict('records')
+
+                # Get client info
+                client_info = contact_lookup.get(client, {
+                    'name': client,
+                    'email': '',
+                    'phone': '',
+                    'address': '',
+                    'city_state_zip': '',
+                    'represented_by': ''
+                })
+
+                # Generate PDF
+                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info)
+
+                # Upload to Drive
+                filename = f"{client} - {invoice_start} - {invoice_end}.pdf"
+                drive_link = upload_pdf_to_drive(drive_service, pdf_buffer, filename, month_folder_id)
+
+                if drive_link:
+                    generated_invoices.append({
+                        'client': client,
+                        'filename': filename,
+                        'link': drive_link,
+                        'email': client_info.get('email', '')
+                    })
+
+            status_text.text("✅ All invoices generated!")
+            progress_bar.progress(100)
+
+            st.success(f"🎉 Successfully generated {len(generated_invoices)} invoices!")
+
+            st.markdown("### 📄 Generated Invoices")
+            for inv in generated_invoices:
+                col1, col2 = st.columns([3, 1])
+                with col1:
+                    st.markdown(f"**{inv['client']}** - `{inv['filename']}`")
+                with col2:
+                    st.link_button("View PDF", inv['link'], use_container_width=True)
+
+            st.info(f"📁 All invoices saved to Google Drive folder: **{month_name}**")
+
+        except Exception as e:
+            st.error(f"❌ Error generating invoices: {str(e)}")
+            import traceback
+            st.code(traceback.format_exc())
+
+    # Handle Generate & Email All
+    if email_invoices_button:
+        try:
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+
+            status_text.text("🔐 Authenticating...")
+            progress_bar.progress(5)
+
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+
+            # Get Drive service
+            status_text.text("☁️ Connecting to Google Drive...")
+            progress_bar.progress(10)
+            drive_service = get_drive_service()
+
+            if not drive_service:
+                st.error("❌ Could not connect to Google Drive")
+                st.stop()
+
+            # Load config and letterhead
+            status_text.text("⚙️ Loading configuration...")
+            progress_bar.progress(15)
+
+            ws_config = sh.worksheet("Control_Panel")
+            config_data = ws_config.get_all_values()
+            config = {row[0]: row[1] for row in config_data if len(row) >= 2 and row[0] and row[1]}
+
+            letterhead_config = {
+                'email': config.get('LetterheadEmail', 'bwpratherlaw@yahoo.com'),
+                'phone': config.get('LetterheadPhone', '949-433-1931'),
+                'address': config.get('LetterheadAddress', '')
+            }
+
+            # Load Comm_Fact data
+            status_text.text("📊 Loading billing data...")
+            progress_bar.progress(20)
+
+            ws_comm = sh.worksheet("Comm_Fact")
+            comm_data = ws_comm.get_all_values()
+
+            if len(comm_data) < 33:
+                st.error("❌ No billing data found. Please run 'Process Monthly Billing' first.")
+                st.stop()
+
+            df_comm = pd.DataFrame(comm_data[33:], columns=comm_data[32])
+
+            if df_comm.empty:
+                st.error("❌ No billing data found for this period.")
+                st.stop()
+
+            # Load Contacts
+            status_text.text("👥 Loading contact information...")
+            progress_bar.progress(25)
+
+            ws_contacts = sh.worksheet("Contacts")
+            contacts_data = ws_contacts.get_all_values()
+
+            contact_lookup = {}
+            for row in contacts_data[32:]:
+                if len(row) >= 11:
+                    client_name = row[0]
+                    contact_lookup[client_name] = {
+                        'name': client_name,
+                        'email': row[4] if len(row) > 4 else '',
+                        'phone': row[5] if len(row) > 5 else '',
+                        'address': row[7] if len(row) > 7 else '',
+                        'city': row[8] if len(row) > 8 else '',
+                        'state': row[9] if len(row) > 9 else '',
+                        'zip': row[10] if len(row) > 10 else '',
+                        'represented_by': row[11] if len(row) > 11 else ''
+                    }
+
+                    city_state_zip_parts = []
+                    if row[8]:
+                        city_state_zip_parts.append(row[8])
+                    if row[9]:
+                        city_state_zip_parts.append(row[9])
+                    if row[10]:
+                        city_state_zip_parts.append(row[10])
+
+                    contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
+
+            clients = df_comm['Client'].unique()
+            clients = [c for c in clients if c and c != '']
+
+            if not clients:
+                st.error("❌ No clients found in billing data.")
+                st.stop()
+
+            # Create month folder
+            status_text.text("📁 Creating month folder...")
+            progress_bar.progress(30)
+
+            invoice_start = config.get('InvoiceStartDate', '')
+            invoice_end = config.get('InvoiceEndDate', '')
+
+            try:
+                from datetime import datetime as dt
+                start_dt = dt.strptime(invoice_start, '%Y-%m-%d')
+                month_name = start_dt.strftime('%Y-%m %B')
+            except:
+                month_name = f"Invoices_{invoice_start}_to_{invoice_end}"
+
+            month_folder_id = create_or_get_month_folder(drive_service, INVOICES_FOLDER_ID, month_name)
+
+            if not month_folder_id:
+                st.error("❌ Could not create month folder")
+                st.stop()
+
+            # Generate and email PDFs
+            total_clients = len(clients)
+            emailed_count = 0
+            skipped_count = 0
+            results = []
+
+            for idx, client in enumerate(clients):
+                progress = 30 + int((idx / total_clients) * 65)
+                status_text.text(f"📧 Processing {client} ({idx+1}/{total_clients})...")
+                progress_bar.progress(progress)
+
+                # Get client data
+                client_comm = df_comm[df_comm['Client'] == client].to_dict('records')
+                client_info = contact_lookup.get(client, {
+                    'name': client,
+                    'email': '',
+                    'phone': '',
+                    'address': '',
+                    'city_state_zip': '',
+                    'represented_by': ''
+                })
+
+                # Generate PDF
+                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info)
+
+                # Upload to Drive
+                filename = f"{client} - {invoice_start} - {invoice_end}.pdf"
+                drive_link = upload_pdf_to_drive(drive_service, pdf_buffer, filename, month_folder_id)
+
+                # Send email if client has email address
+                if client_info.get('email'):
+                    pdf_buffer.seek(0)  # Reset buffer
+                    success, error = send_invoice_email(
+                        client_info['email'],
+                        client,
+                        pdf_buffer,
+                        filename,
+                        config,
+                        letterhead_config
+                    )
+
+                    if success:
+                        emailed_count += 1
+                        results.append({'client': client, 'status': '✅ Sent', 'email': client_info['email'], 'link': drive_link})
+                    else:
+                        results.append({'client': client, 'status': f'❌ Failed: {error}', 'email': client_info['email'], 'link': drive_link})
+                else:
+                    skipped_count += 1
+                    results.append({'client': client, 'status': '⚠️ No email', 'email': 'N/A', 'link': drive_link})
+
+            status_text.text("✅ Process complete!")
+            progress_bar.progress(100)
+
+            st.success(f"🎉 Sent {emailed_count} invoices | Skipped {skipped_count} (no email)")
+
+            st.markdown("### 📧 Email Results")
+            for result in results:
+                col1, col2, col3 = st.columns([2, 1, 1])
+                with col1:
+                    st.markdown(f"**{result['client']}** - {result['email']}")
+                with col2:
+                    st.markdown(result['status'])
+                with col3:
+                    if result['link']:
+                        st.link_button("View PDF", result['link'], use_container_width=True)
+
+            st.info(f"📁 All invoices saved to: **{month_name}**")
+
+        except Exception as e:
+            st.error(f"❌ Error: {str(e)}")
+            import traceback
+            st.code(traceback.format_exc())
+
+    # Handle Archive Billing
+    if archive_button:
+        st.markdown("### 📦 Archive Billing Spreadsheet")
+
+        # Suggest archive name
+        try:
+            from datetime import datetime as dt
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+            ws_config = sh.worksheet("Control_Panel")
+            config_data = ws_config.get_all_values()
+            config = {row[0]: row[1] for row in config_data if len(row) >= 2 and row[0] and row[1]}
+
+            invoice_start = config.get('InvoiceStartDate', '')
+            start_dt = dt.strptime(invoice_start, '%Y-%m-%d')
+            suggested_name = f"BWPrather Billing ARCHIVE - {start_dt.strftime('%Y-%m %B')}"
+        except:
+            suggested_name = f"BWPrather Billing ARCHIVE - {datetime.now().strftime('%Y-%m-%d')}"
+
+        archive_name = st.text_input(
+            "Archive name:",
+            value=suggested_name,
+            help="Edit the archive name if needed, then click Archive below"
+        )
+
+        if st.button("📦 Confirm Archive", type="primary"):
+            try:
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+
+                status_text.text("☁️ Connecting to Google Drive...")
+                progress_bar.progress(30)
+
+                drive_service = get_drive_service()
+
+                if not drive_service:
+                    st.error("❌ Could not connect to Google Drive")
+                    st.stop()
+
+                status_text.text("📋 Creating archive copy...")
+                progress_bar.progress(60)
+
+                success, archive_link, error = archive_billing_sheet(drive_service, archive_name)
+
+                if success:
+                    progress_bar.progress(100)
+                    status_text.text("✅ Archive created!")
+
+                    st.success(f"🎉 Archive created successfully: **{archive_name}**")
+                    st.link_button("📂 Open Archive in Google Drive", archive_link, use_container_width=True)
+
+                    st.info("💡 Your original spreadsheet is unchanged. You can now update dates for the next billing period.")
+                else:
+                    st.error(f"❌ Error creating archive: {error}")
+
+            except Exception as e:
+                st.error(f"❌ Error: {str(e)}")
+                import traceback
+                st.code(traceback.format_exc())
 
 with tab2:
     st.header("📖 Complete Instructions")
