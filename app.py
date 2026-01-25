@@ -1753,7 +1753,7 @@ with tab1:
                     contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
 
             # Get clients
-            clients = df_comm['Client'].unique()
+            clients = df_comm['ClientGroup'].unique()
             clients = [c for c in clients if c and c != '']
 
             if not clients:
@@ -1790,7 +1790,7 @@ with tab1:
                 progress_bar.progress(progress)
 
                 # Get client's communications
-                client_comm = df_comm[df_comm['Client'] == client].to_dict('records')
+                client_comm = df_comm[df_comm['ClientGroup'] == client].to_dict('records')
 
                 # Get client info
                 client_info = contact_lookup.get(client, {
@@ -1922,7 +1922,7 @@ with tab1:
 
                     contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
 
-            clients = df_comm['Client'].unique()
+            clients = df_comm['ClientGroup'].unique()
             clients = [c for c in clients if c and c != '']
 
             if not clients:
@@ -1961,7 +1961,7 @@ with tab1:
                 progress_bar.progress(progress)
 
                 # Get client data
-                client_comm = df_comm[df_comm['Client'] == client].to_dict('records')
+                client_comm = df_comm[df_comm['ClientGroup'] == client].to_dict('records')
                 client_info = contact_lookup.get(client, {
                     'name': client,
                     'email': '',
