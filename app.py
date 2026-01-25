@@ -1139,9 +1139,9 @@ with tab1:
                 authorized_user_filename=auth_file
             )
 
-            # Parse AT&T bill if it's an Excel file (DO THIS FIRST)
+            # Parse AT&T bill if it's an Excel file
             if uploaded_file.name.endswith('.xlsx'):
-                st.info("📊 Parsing AT&T bill and adding to Comm_Fact...")
+                st.info("📊 Parsing AT&T bill and adding to Phone_Raw...")
 
                 # Read the Excel file
                 file_content_read = io.BytesIO(uploaded_file.getvalue())
@@ -1152,38 +1152,11 @@ with tab1:
                 is_text = 'text' in uploaded_file.name.lower()
 
                 if is_talk or is_text:
-                    # Load Control_Panel settings
                     sh = gc.open_by_key(SPREADSHEET_ID)
-                    ws_config = sh.worksheet("Control_Panel")
-                    config_data = ws_config.get_all_values()
-                    config = {}
-                    for row in config_data:
-                        if len(row) >= 2 and row[0] and row[1]:
-                            config[row[0]] = row[1]
 
-                    my_email = config.get('MyEmailAddress', 'bwpratherlaw@yahoo.com').lower().strip()
-                    hourly_rate = float(config.get('HourlyRate', 500))
-                    call_increment = int(config.get('CallIncrementMinutes', 6))
-                    call_wrapup = int(config.get('CallWrapUpMinutes', 2))
-                    text_minutes = int(config.get('TextMinutesPerOutbound', 6))
-
-                    # Load Contacts for phone number matching
-                    ws_contacts = sh.worksheet("Contacts")
-                    contacts_data = ws_contacts.get_all_values()
-                    contacts_dict = {}
-                    for row in contacts_data[1:]:
-                        if len(row) >= 7 and row[6].upper() == 'Y':
-                            phone_digits = row[5].strip() if row[5] else ''
-                            if phone_digits:
-                                contacts_dict[phone_digits] = {
-                                    'ClientGroup': row[0],
-                                    'PartySide': row[1],
-                                    'ContactName': row[2]
-                                }
-
-                    # Parse records
-                    comm_fact_rows = []
-                    unmatched_phones = set()
+                    # Parse records to Phone_Raw format
+                    phone_raw_rows = []
+                    medium = 'Call' if is_talk else 'Text'
 
                     # Find data rows (skip header/meta rows)
                     data_start_idx = None
@@ -1213,65 +1186,33 @@ with tab1:
                                 yearmonth = datetime_obj.strftime("%Y-%m")
 
                                 if is_talk:
-                                    # Call record
+                                    # Call record - get ACTUAL minutes from AT&T
                                     minutes_raw = row.iloc[6] if len(row) > 6 else 1
                                     actual_minutes = int(minutes_raw) if str(minutes_raw).isdigit() else 1
-                                    # Round up to increment and add wrapup
-                                    import math
-                                    billed_minutes = math.ceil(actual_minutes / call_increment) * call_increment + call_wrapup
-                                    medium = 'Call'
-                                    detail = f"Network"
                                 else:
-                                    # Text record
-                                    actual_minutes = text_minutes
-                                    billed_minutes = text_minutes
-                                    medium = 'Text'
-                                    detail = ""
+                                    # Text record - mark as 0 (will be billed based on config)
+                                    actual_minutes = 0
 
-                                billed_hours = round(billed_minutes / 60, 10)
-                                billed_amount = round(billed_hours * hourly_rate, 2)
-
-                                # Match contact
-                                if phone_digits in contacts_dict:
-                                    contact_info = contacts_dict[phone_digits]
-                                    role = 'Client' if contact_info['PartySide'] == 'Client' else contact_info['PartySide']
-                                    matched = 'Y'
-                                else:
-                                    contact_info = {'ClientGroup': 'Unassigned', 'PartySide': 'Unknown', 'ContactName': contact_raw}
-                                    role = 'Unknown'
-                                    matched = 'N'
-                                    unmatched_phones.add(phone_digits)
-
-                                comm_fact_rows.append([
+                                # Add to Phone_Raw (store raw data with actual minutes)
+                                phone_raw_rows.append([
                                     datetime_str,
                                     yearmonth,
                                     medium,
                                     direction,
                                     phone_digits,
-                                    contact_info['ContactName'],
-                                    actual_minutes,
-                                    billed_minutes,
-                                    billed_hours,
-                                    billed_amount,
-                                    detail,
-                                    role,
-                                    contact_info['ClientGroup'],
-                                    contact_info['PartySide'],
-                                    matched,
-                                    'Y'
+                                    contact_raw,
+                                    actual_minutes
                                 ])
 
                             except Exception as e:
                                 continue
 
-                    # Upload to Comm_Fact
-                    if comm_fact_rows:
-                        ws_comm_fact = sh.worksheet("Comm_Fact")
-                        ws_comm_fact.append_rows(comm_fact_rows, value_input_option='USER_ENTERED')
-                        st.success(f"✅ Added {len(comm_fact_rows)} {medium} records to Comm_Fact")
-
-                        if unmatched_phones:
-                            st.warning(f"⚠️ {len(unmatched_phones)} phone numbers not matched to contacts. Check ReviewQueue_Phones.")
+                    # Upload to Phone_Raw
+                    if phone_raw_rows:
+                        ws_phone_raw = sh.worksheet("Phone_Raw")
+                        ws_phone_raw.append_rows(phone_raw_rows, value_input_option='USER_ENTERED')
+                        st.success(f"✅ Added {len(phone_raw_rows)} {medium} records to Phone_Raw sheet")
+                        st.info(f"📋 Next: Click 'Process Monthly Billing' in Step 4 to match contacts and calculate billing")
                     else:
                         st.warning("⚠️ No records found in AT&T bill")
                 else:
@@ -1565,38 +1506,120 @@ with tab1:
 
             comm_fact_df = pd.DataFrame(comm_fact_rows)
 
-            # Step 5: Merge calls/texts
-            status_text.text("📞 Merging calls and texts...")
-            progress_bar.progress(60)
+            # Step 5: Process Phone_Raw (calls/texts)
+            status_text.text("📞 Processing calls and texts from Phone_Raw...")
+            progress_bar.progress(50)
 
-            ws_base = sh.worksheet("Comm_Fact_Base")
-            base_data = ws_base.get_all_values()
+            call_increment = int(config.get('CallIncrementMinutes', 6))
+            call_wrapup = int(config.get('CallWrapUpMinutes', 2))
+            text_minutes = int(config.get('TextMinutesPerOutbound', 6))
 
-            if len(base_data) > 3:
-                base_headers = base_data[2]
-                base_rows = base_data[3:]
-                df_base = pd.DataFrame(base_rows, columns=base_headers)
+            try:
+                ws_phone_raw = sh.worksheet("Phone_Raw")
+                phone_data = ws_phone_raw.get_all_values()
 
-                df_calls_texts = df_base[
-                    (df_base['Medium'].isin(['Call', 'Text'])) &
-                    (df_base['YearMonth'] >= '2025')
-                ].copy()
+                # Phone_Raw has headers: DateTime, YearMonth, Medium, Direction, PhoneNumber, Contact, ActualMinutes
+                if len(phone_data) > 1:
+                    phone_df = pd.DataFrame(phone_data[1:], columns=phone_data[0])
 
-                target_columns = comm_fact_df.columns.tolist()
-                mapped_rows = []
+                    # Filter by date range
+                    phone_df['ParsedDate'] = pd.to_datetime(phone_df['DateTime'], errors='coerce')
+                    phone_filtered = phone_df[(phone_df['ParsedDate'] >= pd.Timestamp(start_date_obj)) & (phone_df['ParsedDate'] <= pd.Timestamp(end_date_obj))].copy()
 
-                for _, row in df_calls_texts.iterrows():
-                    mapped_row = {col: row.get(col, '') for col in target_columns}
-                    mapped_row['MatchedContact'] = row.get('MatchedFromClientList', 'Y')
-                    mapped_row['Active'] = 'Y'
-                    mapped_rows.append(mapped_row)
+                    unmatched_phones = set()
 
-                if mapped_rows:
-                    df_calls_texts_mapped = pd.DataFrame(mapped_rows)
-                    comm_fact_df = pd.concat([comm_fact_df, df_calls_texts_mapped], ignore_index=True)
+                    for idx, row in phone_filtered.iterrows():
+                        try:
+                            phone_number = row['PhoneNumber']
+                            medium = row['Medium']
+                            direction = row['Direction']
+                            datetime_str = row['DateTime']
+                            year_month = row['YearMonth']
+                            actual_minutes = int(row['ActualMinutes']) if row['ActualMinutes'] and str(row['ActualMinutes']).isdigit() else 0
+
+                            # Calculate billed minutes
+                            if medium == 'Call':
+                                import math
+                                billed_minutes = math.ceil(actual_minutes / call_increment) * call_increment + call_wrapup
+                                detail = "Network"
+                            else:  # Text
+                                actual_minutes = text_minutes
+                                billed_minutes = text_minutes
+                                detail = ""
+
+                            # Match contact
+                            contact_match = contacts_df[contacts_df['PhoneDigits'] == phone_number]
+
+                            if not contact_match.empty:
+                                client_group = contact_match.iloc[0]['ClientGroup']
+                                party_side = contact_match.iloc[0]['PartySide']
+                                display_name = contact_match.iloc[0]['ContactName']
+                                matched = 'Y'
+                            else:
+                                client_group = 'Unassigned'
+                                party_side = 'Unknown'
+                                display_name = row['Contact']
+                                matched = 'N'
+                                unmatched_phones.add(phone_number)
+
+                            billed_hours = round(billed_minutes / 60, 10)
+                            billed_amount = round(billed_hours * hourly_rate, 2)
+
+                            comm_fact_rows.append({
+                                'DateTime': datetime_str,
+                                'YearMonth': year_month,
+                                'Medium': medium,
+                                'Direction': direction,
+                                'CounterpartyKey': phone_number,
+                                'DisplayName': display_name,
+                                'ActualMinutes': actual_minutes,
+                                'BilledMinutes': billed_minutes,
+                                'BilledHours': billed_hours,
+                                'BilledAmount': billed_amount,
+                                'Detail': detail,
+                                'Role': party_side,
+                                'ClientGroup': client_group,
+                                'PartySide': party_side,
+                                'MatchedContact': matched,
+                                'Active': 'Y'
+                            })
+                        except:
+                            continue
+
+                    # Update ReviewQueue_Phones
+                    if unmatched_phones:
+                        ws_review_phones = sh.worksheet("ReviewQueue_Phones")
+                        phone_review_rows = []
+
+                        for phone_num in unmatched_phones:
+                            phone_subset = phone_df[phone_df['PhoneNumber'] == phone_num]
+                            phone_count = len(phone_subset)
+                            first_date = phone_subset['DateTime'].min()
+                            last_date = phone_subset['DateTime'].max()
+
+                            phone_review_rows.append([
+                                phone_num, '', '',  # Phone, PrimaryName, AllNames
+                                sum(phone_subset['Medium'] == 'Call'),
+                                sum(phone_subset['Medium'] == 'Text'),
+                                phone_count,
+                                first_date[:10] if first_date else '',
+                                last_date[:10] if last_date else '',
+                                'N', 'Pending'
+                            ])
+
+                        ws_review_phones.batch_clear(['A3:Z'])
+                        ws_review_phones.update(values=[['PhoneNumber', 'PrimaryName', 'AllNames', 'Calls', 'Texts',
+                                                        'TotalInteractions', 'FirstContact', 'LastContact',
+                                                        'IgnoreFuture', 'ReviewStatus']], range_name='A3')
+                        ws_review_phones.update(values=phone_review_rows, range_name='A4')
+
+                    comm_fact_df = pd.DataFrame(comm_fact_rows)
+            except Exception as e:
+                # Phone_Raw sheet might not exist yet
+                pass
 
             # Step 6: Update Comm_Fact
-            status_text.text("💾 Updating Google Sheets...")
+            status_text.text("💾 Updating Comm_Fact sheet...")
             progress_bar.progress(80)
 
             comm_fact_columns = [
