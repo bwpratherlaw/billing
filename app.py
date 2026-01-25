@@ -747,11 +747,11 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Logo (if available)
+# Logo (if available) - centered
 try:
-    col1, col2, col3 = st.columns([1, 2, 1])
+    col1, col2, col3 = st.columns([1, 1, 1])
     with col2:
-        st.image("logo.png", width=200)
+        st.image("logo.png", use_column_width=True)
 except:
     pass  # Logo file not found - skip without error
 
@@ -795,6 +795,25 @@ with st.sidebar:
     - Each sheet has step-by-step guide
     - Contact support if needed
     """)
+
+    st.markdown("---")
+
+    # PDF User Guide Download
+    st.subheader("📄 User Guide")
+
+    # Check if PDF exists
+    pdf_path = "BWPrather_Law_Billing_System_User_Guide.pdf"
+    if os.path.exists(pdf_path):
+        with open(pdf_path, "rb") as pdf_file:
+            pdf_bytes = pdf_file.read()
+            st.download_button(
+                label="📥 Download Complete User Guide (PDF)",
+                data=pdf_bytes,
+                file_name="BWPrather_Law_Billing_System_User_Guide.pdf",
+                mime="application/pdf",
+                use_container_width=True
+            )
+        st.caption("Professional guide with step-by-step instructions")
 
     st.markdown("---")
     st.caption(f"Last run: {datetime.now().strftime('%Y-%m-%d')}")
