@@ -55,6 +55,9 @@ def get_credentials_file():
     else:
         # Cloud mode - create temp credentials from Streamlit secrets
         try:
+            # Debug: Show what's in secrets
+            st.write(f"DEBUG: Secrets keys available: {list(st.secrets.keys())}")
+
             if "credentials" in st.secrets:
                 credentials_path = "/tmp/credentials.json"
                 authorized_user_path = "/tmp/authorized_user.json"
@@ -70,6 +73,7 @@ def get_credentials_file():
                     json.dump(creds_dict, f)
 
                 # Create authorized_user.json from secrets
+                st.write(f"DEBUG: Checking for authorized_user... Found: {'authorized_user' in st.secrets}")
                 if "authorized_user" in st.secrets:
                     try:
                         # Convert secrets to dict, preserving lists
