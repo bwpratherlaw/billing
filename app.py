@@ -1518,9 +1518,9 @@ with tab1:
                 ws_phone_raw = sh.worksheet("Phone_Raw")
                 phone_data = ws_phone_raw.get_all_values()
 
-                # Phone_Raw has headers: DateTime, YearMonth, Medium, Direction, PhoneNumber, Contact, ActualMinutes
-                if len(phone_data) > 1:
-                    phone_df = pd.DataFrame(phone_data[1:], columns=phone_data[0])
+                # Phone_Raw has page header in rows 1-2, column headers at row 3 (index 2)
+                if len(phone_data) > 3:
+                    phone_df = pd.DataFrame(phone_data[3:], columns=phone_data[2])
 
                     # Filter by date range
                     phone_df['ParsedDate'] = pd.to_datetime(phone_df['DateTime'], errors='coerce')
