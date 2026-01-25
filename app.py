@@ -55,9 +55,6 @@ def get_credentials_file():
     else:
         # Cloud mode - create temp credentials from Streamlit secrets
         try:
-            # Debug: Show what's in secrets
-            st.write(f"DEBUG: Secrets keys available: {list(st.secrets.keys())}")
-
             if "credentials" in st.secrets:
                 credentials_path = "/tmp/credentials.json"
                 authorized_user_path = "/tmp/authorized_user.json"
@@ -73,15 +70,10 @@ def get_credentials_file():
                     json.dump(creds_dict, f)
 
                 # Create authorized_user.json from secrets
-                st.write(f"DEBUG: Checking for authorized_user... Found: {'authorized_user' in st.secrets}")
                 if "authorized_user" in st.secrets:
                     try:
                         # Convert secrets to dict, preserving lists
                         auth_secrets = st.secrets["authorized_user"]
-
-                        # Debug: Show what keys are available
-                        available_keys = list(auth_secrets.keys())
-                        st.write(f"DEBUG: Available keys in authorized_user: {available_keys}")
 
                         auth_dict = {
                             "refresh_token": str(auth_secrets["refresh_token"]),
@@ -113,12 +105,8 @@ def get_credentials_file():
                         with open(authorized_user_path, "w") as f:
                             json.dump(auth_dict, f)
 
-                        # Debug: Show what was written
-                        st.write(f"DEBUG: Created authorized_user.json with keys: {list(auth_dict.keys())}")
-
                     except KeyError as e:
                         st.error(f"❌ Missing required field in authorized_user secrets: {str(e)}")
-                        st.write(f"DEBUG: Available secrets sections: {list(st.secrets.keys())}")
                         st.stop()
                 else:
                     # If no authorized_user in secrets, create empty file
@@ -1314,24 +1302,6 @@ with tab1:
 
             creds_file, auth_file = get_credentials_file()
 
-            # Debug: Show file paths and contents
-            st.write(f"DEBUG: Credentials file: {creds_file}")
-            st.write(f"DEBUG: Authorized user file: {auth_file}")
-
-            if os.path.exists(auth_file):
-                with open(auth_file, 'r') as f:
-                    auth_content = f.read()
-                    st.write(f"DEBUG: Auth file size: {len(auth_content)} bytes")
-                    if len(auth_content) < 500:  # Only show if small
-                        st.write(f"DEBUG: Auth file content: {auth_content}")
-                    try:
-                        auth_data = json.loads(auth_content)
-                        st.write(f"DEBUG: Auth file keys: {list(auth_data.keys())}")
-                    except:
-                        st.write("DEBUG: Auth file is not valid JSON!")
-            else:
-                st.write("DEBUG: Auth file does NOT exist!")
-
             gc = gspread.oauth(
                 credentials_filename=creds_file,
                 authorized_user_filename=auth_file
@@ -1625,7 +1595,7 @@ with tab1:
 
         st.markdown('<div class="step-box">', unsafe_allow_html=True)
         st.markdown("""
-        **Step 3: Open Google Sheets and follow instructions**
+        **Step 5: Open Google Sheets and follow instructions**
 
         Click the button below to open your billing spreadsheet:
         """)
