@@ -45,26 +45,46 @@ ARCHIVE_FOLDER_ID = "1ZgutMF0SY5GZB5tbshf47YejzEM9tu3K"  # Google Drive folder f
 def get_credentials_file():
     """
     Returns path to credentials file.
-    Local: uses credentials.json
+    Local: uses credentials.json and authorized_user.json
     Cloud: uses Streamlit secrets
     """
-    if os.path.exists("credentials.json"):
-        # Local mode
+    # Check if running locally (files exist)
+    if os.path.exists("credentials.json") and os.path.exists("authorized_user.json"):
+        # Local mode - use local files
         return "credentials.json", "authorized_user.json"
     else:
-        # Cloud mode - create temp credentials from secrets
+        # Cloud mode - create temp credentials from Streamlit secrets
         try:
             if "credentials" in st.secrets:
                 credentials_path = "/tmp/credentials.json"
+                authorized_user_path = "/tmp/authorized_user.json"
+
+                # Create credentials.json from secrets
                 with open(credentials_path, "w") as f:
-                    # Convert secrets to dict and save as JSON
-                    creds_dict = dict(st.secrets["credentials"])
+                    # Handle nested structure: credentials.installed
+                    if "installed" in st.secrets["credentials"]:
+                        creds_dict = {"installed": dict(st.secrets["credentials"]["installed"])}
+                    else:
+                        # Fallback: treat credentials as the installed object directly
+                        creds_dict = {"installed": dict(st.secrets["credentials"])}
                     json.dump(creds_dict, f)
-                return credentials_path, "/tmp/authorized_user.json"
+
+                # Create authorized_user.json from secrets
+                if "authorized_user" in st.secrets:
+                    with open(authorized_user_path, "w") as f:
+                        auth_dict = dict(st.secrets["authorized_user"])
+                        json.dump(auth_dict, f)
+                else:
+                    # If no authorized_user in secrets, create empty file
+                    # gspread.oauth() will generate new token
+                    with open(authorized_user_path, "w") as f:
+                        json.dump({}, f)
+
+                return credentials_path, authorized_user_path
             else:
                 raise KeyError("No credentials in secrets")
-        except:
-            st.error("❌ Credentials not configured. Please add credentials.json locally or configure Streamlit secrets for cloud deployment.")
+        except Exception as e:
+            st.error(f"❌ Credentials not configured. Please add credentials.json locally or configure Streamlit secrets for cloud deployment. Error: {str(e)}")
             st.stop()
 
 # Email extraction helper functions
