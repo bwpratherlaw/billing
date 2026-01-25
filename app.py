@@ -494,391 +494,613 @@ def upload_pdf_to_drive(drive_service, pdf_buffer, filename, folder_id):
 
 def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, client_info, invoice_items):
     """
-    Generate a professional PDF invoice for a client
+    Generate professional law firm invoice following ABA standards
 
-    Args:
-        client_data: Client name string
-        comm_data: List of communication records for this client
-        config: Control_Panel configuration dict
-        letterhead_config: Letterhead settings (email, phone, address, logo)
-        client_info: Client contact information (address, email, phone, represented_by)
-        invoice_items: Dict with labor, fees, adjustments, other charges
-
-    Returns:
-        BytesIO buffer containing the PDF
+    Professional law firm invoices include:
+    - Firm letterhead with logo
+    - Invoice number and date prominently displayed
+    - Client billing information
+    - Detailed breakdown by category (communications, labor, fees, adjustments)
+    - Professional summary section
+    - Payment terms and remittance information
+    - Tear-off payment stub
     """
+
     buffer = io.BytesIO()
 
-    # Create PDF with minimal margins
-    doc = SimpleDocTemplate(buffer, pagesize=letter, topMargin=0.3*inch, bottomMargin=0.3*inch,
-                           leftMargin=0.5*inch, rightMargin=0.5*inch)
+    # Standard law firm margins (0.75 inch all around)
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        topMargin=0.75*inch,
+        bottomMargin=0.75*inch,
+        leftMargin=0.75*inch,
+        rightMargin=0.75*inch
+    )
+
+    # Available width: 8.5 - 0.75 - 0.75 = 6.5 inches
+    CONTENT_WIDTH = 6.5*inch
+
     story = []
     styles = getSampleStyleSheet()
 
-    # Custom styles
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=18,
-        textColor=colors.HexColor('#1f4788'),
-        spaceAfter=2,
-        alignment=TA_CENTER,
-        fontName='Helvetica-Bold'
+    # Define professional color scheme
+    NAVY = colors.HexColor('#1f4788')
+    LIGHT_BLUE = colors.HexColor('#e8f0f7')
+    LIGHT_GRAY = colors.HexColor('#f5f5f5')
+
+    # =================================================================
+    # CUSTOM STYLES
+    # =================================================================
+
+    firm_name_style = ParagraphStyle(
+        'FirmName',
+        parent=styles['Normal'],
+        fontSize=14,
+        textColor=NAVY,
+        fontName='Helvetica-Bold',
+        spaceAfter=2
     )
 
-    phone_style = ParagraphStyle(
-        'PhoneStyle',
+    firm_contact_style = ParagraphStyle(
+        'FirmContact',
         parent=styles['Normal'],
-        fontSize=10,
-        textColor=colors.HexColor('#1f4788'),
-        spaceAfter=4,
-        alignment=TA_CENTER,
+        fontSize=9,
+        textColor=NAVY,
         fontName='Helvetica'
     )
 
-    # Add logo (smaller)
+    invoice_title_style = ParagraphStyle(
+        'InvoiceTitle',
+        parent=styles['Normal'],
+        fontSize=20,
+        textColor=NAVY,
+        fontName='Helvetica-Bold',
+        alignment=TA_CENTER,
+        spaceAfter=0.2*inch
+    )
+
+    section_header_style = ParagraphStyle(
+        'SectionHeader',
+        parent=styles['Normal'],
+        fontSize=11,
+        textColor=NAVY,
+        fontName='Helvetica-Bold',
+        spaceAfter=0.08*inch,
+        spaceBefore=0.15*inch
+    )
+
+    normal_style = ParagraphStyle(
+        'NormalStyle',
+        parent=styles['Normal'],
+        fontSize=9,
+        fontName='Helvetica'
+    )
+
+    small_style = ParagraphStyle(
+        'SmallStyle',
+        parent=styles['Normal'],
+        fontSize=8,
+        fontName='Helvetica'
+    )
+
+    table_header_style = ParagraphStyle(
+        'TableHeader',
+        parent=styles['Normal'],
+        fontSize=8,
+        fontName='Helvetica-Bold',
+        textColor=colors.white
+    )
+
+    # =================================================================
+    # HEADER - Letterhead
+    # =================================================================
+
     if os.path.exists("logo.png"):
         try:
-            logo = RLImage("logo.png", width=1*inch, height=1*inch)
-            logo.hAlign = 'CENTER'
-            story.append(logo)
-            story.append(Spacer(1, 0.1*inch))
+            logo = RLImage("logo.png", width=0.7*inch, height=0.7*inch)
+
+            firm_info = [
+                "<b>BWPrather Law</b>"
+            ]
+            if letterhead_config.get('phone'):
+                firm_info.append(letterhead_config['phone'])
+            if letterhead_config.get('email'):
+                firm_info.append(letterhead_config['email'])
+            if letterhead_config.get('address'):
+                firm_info.append(letterhead_config['address'])
+
+            firm_para = Paragraph("<br/>".join(firm_info), firm_contact_style)
+
+            letterhead_table = Table([[logo, firm_para]], colWidths=[0.9*inch, 5.6*inch])
+            letterhead_table.setStyle(TableStyle([
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('ALIGN', (0, 0), (0, 0), 'LEFT'),
+            ]))
+            story.append(letterhead_table)
         except:
-            pass
+            story.append(Paragraph("BWPrather Law", firm_name_style))
+            if letterhead_config.get('phone'):
+                story.append(Paragraph(letterhead_config['phone'], firm_contact_style))
+    else:
+        story.append(Paragraph("BWPrather Law", firm_name_style))
+        if letterhead_config.get('phone'):
+            story.append(Paragraph(letterhead_config['phone'], firm_contact_style))
 
-    # Law firm name
-    story.append(Paragraph("BWPrather Law", title_style))
+    story.append(Spacer(1, 0.25*inch))
 
-    # Phone directly under name
-    if letterhead_config.get('phone'):
-        story.append(Paragraph(letterhead_config['phone'], phone_style))
+    # =================================================================
+    # INVOICE TITLE
+    # =================================================================
 
-    story.append(Spacer(1, 0.15*inch))
+    story.append(Paragraph("INVOICE", invoice_title_style))
 
-    # Invoice details and client info side by side
+    # =================================================================
+    # INVOICE INFO & CLIENT INFO
+    # =================================================================
+
     invoice_date = config.get('InvoiceDate', datetime.now().strftime('%Y-%m-%d'))
     invoice_prefix = config.get('InvoicePrefix', 'BWP')
     invoice_num = config.get('NextInvoiceNumber', '1')
-    # Format invoice number with 3-digit padding: BWP-2026-001
     invoice_year = datetime.now().year
     invoice_number = f"{invoice_prefix}-{invoice_year}-{int(invoice_num):03d}"
     invoice_start = config.get('InvoiceStartDate', '')
     invoice_end = config.get('InvoiceEndDate', '')
 
-    small_style = ParagraphStyle('Small', parent=styles['Normal'], fontSize=9)
-    bold_small_style = ParagraphStyle('BoldSmall', parent=styles['Normal'], fontSize=9, fontName='Helvetica-Bold')
-
-    # Left side: Invoice info, Right side: Bill To and Pay To
-    info_data = [
-        [Paragraph(f"<b>Invoice #:</b> {invoice_number}", small_style),
-         Paragraph(f"<b>Bill To:</b>", bold_small_style),
-         Paragraph(f"<b>Pay To:</b>", bold_small_style)],
-        [Paragraph(f"<b>Date:</b> {invoice_date}", small_style),
-         Paragraph(f"{client_info.get('name', client_data)}", small_style),
-         Paragraph("BWPrather Law", small_style)],
-        [Paragraph(f"<b>Period:</b> {invoice_start} to {invoice_end}", small_style),
-         Paragraph(f"{client_info.get('address', '')}", small_style) if client_info.get('address') else Paragraph("", small_style),
-         Paragraph(f"{letterhead_config.get('address', '')}", small_style)],
-        [Paragraph("", small_style),
-         Paragraph(f"{client_info.get('city_state_zip', '')}", small_style) if client_info.get('city_state_zip') else Paragraph("", small_style),
-         Paragraph(f"{letterhead_config.get('email', '')}", small_style)],
+    # Two-column layout
+    inv_info = [
+        f"<b>Invoice Number:</b> {invoice_number}",
+        f"<b>Invoice Date:</b> {invoice_date}",
+        f"<b>Service Period:</b> {invoice_start} to {invoice_end}"
     ]
 
+    client_info_list = [f"<b>{client_info.get('name', client_data)}</b>"]
+    if client_info.get('address'):
+        client_info_list.append(client_info['address'])
+    if client_info.get('city_state_zip'):
+        client_info_list.append(client_info['city_state_zip'])
     if client_info.get('represented_by'):
-        info_data.append([Paragraph("", small_style),
-                          Paragraph(f"<b>Rep:</b> {client_info['represented_by']}", small_style),
-                          Paragraph("", small_style)])
+        client_info_list.append(f"Attn: {client_info['represented_by']}")
 
-    info_table = Table(info_data, colWidths=[2.3*inch, 2.7*inch, 2.5*inch])
+    info_data = [[
+        Paragraph("<br/>".join(inv_info), normal_style),
+        Paragraph("<br/>".join(client_info_list), normal_style)
+    ]]
+
+    info_table = Table(info_data, colWidths=[3.25*inch, 3.25*inch])
     info_table.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('TOPPADDING', (0, 0), (-1, -1), 2),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
     ]))
     story.append(info_table)
-    story.append(Spacer(1, 0.15*inch))
+    story.append(Spacer(1, 0.25*inch))
 
-    # Calculate totals first
-    total_amount = 0
-    total_minutes = 0
+    # =================================================================
+    # CALCULATE ALL TOTALS
+    # =================================================================
+
+    comm_hours = 0
+    comm_amount = 0
+    labor_hours = 0
+    labor_amount = 0
+    fees_amount = 0
+    adjustments_amount = 0
+    other_amount = 0
 
     for comm in comm_data:
         try:
             minutes = float(comm.get('BilledMinutes', 0) or 0)
             amount = float(comm.get('BilledAmount', 0) or 0)
-            total_minutes += minutes
-            total_amount += amount
-        except (ValueError, TypeError):
-            continue
+            comm_hours += minutes / 60
+            comm_amount += amount
+        except:
+            pass
 
-    # Summary box at top
-    summary_style = ParagraphStyle('Summary', parent=styles['Normal'], fontSize=11, fontName='Helvetica-Bold')
-    summary_data = [
-        [Paragraph("<b>Total Hours:</b>", summary_style),
-         Paragraph(f"{total_minutes/60:.2f}", summary_style),
-         Paragraph("<b>Amount Due:</b>", summary_style),
-         Paragraph(f"${total_amount:.2f}", summary_style)]
-    ]
-    summary_table = Table(summary_data, colWidths=[1.5*inch, 1.2*inch, 1.5*inch, 1.3*inch])
-    summary_table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#e8f0f7')),
-        ('TEXTCOLOR', (0, 0), (-1, -1), colors.HexColor('#1f4788')),
-        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
-        ('ALIGN', (3, 0), (3, 0), 'RIGHT'),
-        ('BOX', (0, 0), (-1, -1), 2, colors.HexColor('#1f4788')),
-        ('TOPPADDING', (0, 0), (-1, -1), 6),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-    ]))
-    story.append(summary_table)
-    story.append(Spacer(1, 0.15*inch))
-
-    # Communications table with smaller fonts
-    tiny_style = ParagraphStyle('Tiny', parent=styles['Normal'], fontSize=7)
-    header_style_white = ParagraphStyle('HeaderWhite', parent=styles['Normal'], fontSize=8,
-                                       fontName='Helvetica-Bold', textColor=colors.white)
-
-    table_data = [
-        [Paragraph("<b>Date/Time</b>", header_style_white),
-         Paragraph("<b>Type</b>", header_style_white),
-         Paragraph("<b>Dir</b>", header_style_white),
-         Paragraph("<b>Email/Phone</b>", header_style_white),
-         Paragraph("<b>Min</b>", header_style_white),
-         Paragraph("<b>Amt</b>", header_style_white)]
-    ]
-
-    for comm in comm_data:
-        date_time = str(comm.get('DateTime', ''))[:16]  # Truncate seconds
-        medium = str(comm.get('Medium', ''))
-        direction = str(comm.get('Direction', ''))[:4]  # Abbreviate
-        counterparty = str(comm.get('CounterpartyKey', ''))  # Email or phone
+    for item in invoice_items.get('labor', []):
         try:
-            minutes = float(comm.get('BilledMinutes', 0) or 0)
-            amount = float(comm.get('BilledAmount', 0) or 0)
-        except (ValueError, TypeError):
-            minutes = 0
-            amount = 0
+            hours = float(item.get('quantity', 0) or 0)
+            amt = float(item.get('amount', 0) or 0)
+            labor_hours += hours
+            labor_amount += amt
+        except:
+            pass
 
-        table_data.append([
-            Paragraph(date_time, tiny_style),
-            Paragraph(medium, tiny_style),
-            Paragraph(direction, tiny_style),
-            Paragraph(counterparty, tiny_style),
-            Paragraph(f"{minutes:.0f}", tiny_style),
-            Paragraph(f"${amount:.2f}", tiny_style)
+    for item in invoice_items.get('fees', []):
+        try:
+            fees_amount += float(item.get('amount', 0) or 0)
+        except:
+            pass
+
+    for item in invoice_items.get('adjustments', []):
+        try:
+            adjustments_amount += float(item.get('amount', 0) or 0)
+        except:
+            pass
+
+    for item in invoice_items.get('other', []):
+        try:
+            other_amount += float(item.get('amount', 0) or 0)
+        except:
+            pass
+
+    total_hours = comm_hours + labor_hours
+    grand_total = comm_amount + labor_amount + fees_amount + adjustments_amount + other_amount
+
+    # =================================================================
+    # INVOICE SUMMARY
+    # =================================================================
+
+    story.append(Paragraph("INVOICE SUMMARY", section_header_style))
+
+    summary_data = []
+
+    if comm_amount > 0:
+        summary_data.append([
+            Paragraph("Communications (Calls, Emails, Texts)", normal_style),
+            Paragraph(f"{comm_hours:.2f} hrs", normal_style),
+            Paragraph(f"${comm_amount:,.2f}", normal_style)
         ])
 
-    comm_table = Table(table_data, colWidths=[1.6*inch, 0.7*inch, 0.5*inch, 2.2*inch, 0.5*inch, 0.8*inch])
-    comm_table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-        ('ALIGN', (4, 0), (5, -1), 'RIGHT'),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, 0), 8),
-        ('FONTSIZE', (0, 1), (-1, -1), 7),
-        ('TOPPADDING', (0, 0), (-1, -1), 2),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
-        ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    if labor_amount > 0:
+        summary_data.append([
+            Paragraph("Legal Services & Labor", normal_style),
+            Paragraph(f"{labor_hours:.2f} hrs", normal_style),
+            Paragraph(f"${labor_amount:,.2f}", normal_style)
+        ])
+
+    if fees_amount > 0:
+        summary_data.append([
+            Paragraph("Fees & Costs", normal_style),
+            Paragraph("", normal_style),
+            Paragraph(f"${fees_amount:,.2f}", normal_style)
+        ])
+
+    if other_amount > 0:
+        summary_data.append([
+            Paragraph("Other Charges", normal_style),
+            Paragraph("", normal_style),
+            Paragraph(f"${other_amount:,.2f}", normal_style)
+        ])
+
+    if adjustments_amount != 0:
+        summary_data.append([
+            Paragraph("Adjustments & Credits", normal_style),
+            Paragraph("", normal_style),
+            Paragraph(f"${adjustments_amount:,.2f}", normal_style)
+        ])
+
+    # Total row
+    summary_data.append([
+        Paragraph("<b>TOTAL AMOUNT DUE</b>", section_header_style),
+        Paragraph("", normal_style),
+        Paragraph(f"<b>${grand_total:,.2f}</b>", section_header_style)
+    ])
+
+    summary_table = Table(summary_data, colWidths=[4.25*inch, 1*inch, 1.25*inch])
+    summary_table.setStyle(TableStyle([
+        ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LINEABOVE', (0, -1), (-1, -1), 2, NAVY),
+        ('BACKGROUND', (0, -1), (-1, -1), LIGHT_GRAY),
     ]))
+    story.append(summary_table)
+    story.append(Spacer(1, 0.25*inch))
 
-    story.append(comm_table)
-    story.append(Spacer(1, 0.15*inch))
+    # =================================================================
+    # DETAILED BILLING
+    # =================================================================
 
-    # Add Labor section
+    story.append(Paragraph("DETAILED BILLING", section_header_style))
+
+    # Communications Detail
+    if comm_data:
+        story.append(Paragraph("<i>Communications (Calls, Emails, Texts)</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        comm_detail_data = [[
+            Paragraph("<b>Date</b>", table_header_style),
+            Paragraph("<b>Description</b>", table_header_style),
+            Paragraph("<b>Contact</b>", table_header_style),
+            Paragraph("<b>Min</b>", table_header_style),
+            Paragraph("<b>Amount</b>", table_header_style)
+        ]]
+
+        for comm in comm_data:
+            date_str = str(comm.get('DateTime', ''))[:10]
+            medium = str(comm.get('Medium', ''))
+            direction = str(comm.get('Direction', ''))
+            contact = str(comm.get('CounterpartyKey', ''))[:30]
+
+            try:
+                minutes = float(comm.get('BilledMinutes', 0) or 0)
+                amount = float(comm.get('BilledAmount', 0) or 0)
+            except:
+                minutes = 0
+                amount = 0
+
+            desc = f"{medium} - {direction}"
+
+            comm_detail_data.append([
+                Paragraph(date_str, small_style),
+                Paragraph(desc, small_style),
+                Paragraph(contact, small_style),
+                Paragraph(f"{minutes:.0f}", small_style),
+                Paragraph(f"${amount:.2f}", small_style)
+            ])
+
+        comm_table = Table(comm_detail_data, colWidths=[0.8*inch, 1.2*inch, 2.5*inch, 0.6*inch, 1.0*inch])
+        comm_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+            ('ALIGN', (3, 0), (4, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+            ('BOX', (0, 0), (-1, -1), 1, NAVY),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
+        ]))
+        story.append(comm_table)
+        story.append(Spacer(1, 0.15*inch))
+
+    # Labor Detail
     if invoice_items.get('labor'):
-        story.append(Paragraph("<b>Labor</b>", bold_small_style))
-        labor_data = [[Paragraph("<b>Description</b>", header_style_white),
-                       Paragraph("<b>Qty</b>", header_style_white),
-                       Paragraph("<b>Amount</b>", header_style_white)]]
+        story.append(Paragraph("<i>Legal Services & Labor</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        labor_detail_data = [[
+            Paragraph("<b>Date</b>", table_header_style),
+            Paragraph("<b>Description</b>", table_header_style),
+            Paragraph("<b>Hours</b>", table_header_style),
+            Paragraph("<b>Rate</b>", table_header_style),
+            Paragraph("<b>Amount</b>", table_header_style)
+        ]]
 
         for item in invoice_items['labor']:
+            date_str = str(item.get('date', ''))[:10] if item.get('date') else ''
+            desc = str(item.get('description', ''))
             try:
-                amt = float(item.get('amount', 0) or 0)
-                total_amount += amt
-            except (ValueError, TypeError):
-                amt = 0
+                hours = float(item.get('quantity', 0) or 0)
+                rate = float(item.get('rate', 0) or 0) if item.get('rate') else 0
+                amount = float(item.get('amount', 0) or 0)
+            except:
+                hours = 0
+                rate = 0
+                amount = 0
 
-            labor_data.append([
-                Paragraph(str(item.get('description', '')), tiny_style),
-                Paragraph(str(item.get('quantity', '1')), tiny_style),
-                Paragraph(f"${amt:.2f}", tiny_style)
+            labor_detail_data.append([
+                Paragraph(date_str, small_style),
+                Paragraph(desc, small_style),
+                Paragraph(f"{hours:.2f}", small_style),
+                Paragraph(f"${rate:.2f}" if rate else "", small_style),
+                Paragraph(f"${amount:.2f}", small_style)
             ])
 
-        labor_table = Table(labor_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        labor_table = Table(labor_detail_data, colWidths=[0.8*inch, 3.2*inch, 0.8*inch, 0.7*inch, 1.0*inch])
         labor_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
-            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-            ('TOPPADDING', (0, 0), (-1, -1), 2),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+            ('ALIGN', (2, 0), (4, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+            ('BOX', (0, 0), (-1, -1), 1, NAVY),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
         ]))
         story.append(labor_table)
-        story.append(Spacer(1, 0.1*inch))
+        story.append(Spacer(1, 0.15*inch))
 
-    # Add Fees section
+    # Fees Detail
     if invoice_items.get('fees'):
-        story.append(Paragraph("<b>Fees & Charges</b>", bold_small_style))
-        fees_data = [[Paragraph("<b>Description</b>", header_style_white),
-                      Paragraph("<b>Qty</b>", header_style_white),
-                      Paragraph("<b>Amount</b>", header_style_white)]]
+        story.append(Paragraph("<i>Fees & Costs</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        fees_detail_data = [[
+            Paragraph("<b>Description</b>", table_header_style),
+            Paragraph("<b>Amount</b>", table_header_style)
+        ]]
 
         for item in invoice_items['fees']:
+            desc = str(item.get('description', ''))
             try:
-                amt = float(item.get('amount', 0) or 0)
-                total_amount += amt
-            except (ValueError, TypeError):
-                amt = 0
+                amount = float(item.get('amount', 0) or 0)
+            except:
+                amount = 0
 
-            fees_data.append([
-                Paragraph(str(item.get('description', '')), tiny_style),
-                Paragraph(str(item.get('quantity', '1')), tiny_style),
-                Paragraph(f"${amt:.2f}", tiny_style)
+            fees_detail_data.append([
+                Paragraph(desc, small_style),
+                Paragraph(f"${amount:.2f}", small_style)
             ])
 
-        fees_table = Table(fees_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        fees_table = Table(fees_detail_data, colWidths=[5.5*inch, 1.0*inch])
         fees_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
-            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-            ('TOPPADDING', (0, 0), (-1, -1), 2),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+            ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+            ('BOX', (0, 0), (-1, -1), 1, NAVY),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
         ]))
         story.append(fees_table)
-        story.append(Spacer(1, 0.1*inch))
+        story.append(Spacer(1, 0.15*inch))
 
-    # Add Adjustments section
+    # Adjustments Detail
     if invoice_items.get('adjustments'):
-        story.append(Paragraph("<b>Adjustments & Credits</b>", bold_small_style))
-        adj_data = [[Paragraph("<b>Description</b>", header_style_white),
-                     Paragraph("<b>Qty</b>", header_style_white),
-                     Paragraph("<b>Amount</b>", header_style_white)]]
+        story.append(Paragraph("<i>Adjustments & Credits</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        adj_detail_data = [[
+            Paragraph("<b>Description</b>", table_header_style),
+            Paragraph("<b>Amount</b>", table_header_style)
+        ]]
 
         for item in invoice_items['adjustments']:
+            desc = str(item.get('description', ''))
             try:
-                amt = float(item.get('amount', 0) or 0)
-                total_amount += amt  # Adjustments can be negative
-            except (ValueError, TypeError):
-                amt = 0
+                amount = float(item.get('amount', 0) or 0)
+            except:
+                amount = 0
 
-            adj_data.append([
-                Paragraph(str(item.get('description', '')), tiny_style),
-                Paragraph(str(item.get('quantity', '1')), tiny_style),
-                Paragraph(f"${amt:.2f}", tiny_style)
+            adj_detail_data.append([
+                Paragraph(desc, small_style),
+                Paragraph(f"${amount:.2f}", small_style)
             ])
 
-        adj_table = Table(adj_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        adj_table = Table(adj_detail_data, colWidths=[5.5*inch, 1.0*inch])
         adj_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
-            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-            ('TOPPADDING', (0, 0), (-1, -1), 2),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+            ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+            ('BOX', (0, 0), (-1, -1), 1, NAVY),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
         ]))
         story.append(adj_table)
-        story.append(Spacer(1, 0.1*inch))
+        story.append(Spacer(1, 0.15*inch))
 
-    # Add Other Charges section
+    # Other Charges Detail
     if invoice_items.get('other'):
-        story.append(Paragraph("<b>Other Charges</b>", bold_small_style))
-        other_data = [[Paragraph("<b>Description</b>", header_style_white),
-                       Paragraph("<b>Qty</b>", header_style_white),
-                       Paragraph("<b>Amount</b>", header_style_white)]]
+        story.append(Paragraph("<i>Other Charges</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        other_detail_data = [[
+            Paragraph("<b>Description</b>", table_header_style),
+            Paragraph("<b>Amount</b>", table_header_style)
+        ]]
 
         for item in invoice_items['other']:
+            desc = str(item.get('description', ''))
             try:
-                amt = float(item.get('amount', 0) or 0)
-                total_amount += amt
-            except (ValueError, TypeError):
-                amt = 0
+                amount = float(item.get('amount', 0) or 0)
+            except:
+                amount = 0
 
-            other_data.append([
-                Paragraph(str(item.get('description', '')), tiny_style),
-                Paragraph(str(item.get('quantity', '1')), tiny_style),
-                Paragraph(f"${amt:.2f}", tiny_style)
+            other_detail_data.append([
+                Paragraph(desc, small_style),
+                Paragraph(f"${amount:.2f}", small_style)
             ])
 
-        other_table = Table(other_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        other_table = Table(other_detail_data, colWidths=[5.5*inch, 1.0*inch])
         other_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
-            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-            ('TOPPADDING', (0, 0), (-1, -1), 2),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+            ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+            ('BOX', (0, 0), (-1, -1), 1, NAVY),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
         ]))
         story.append(other_table)
-        story.append(Spacer(1, 0.1*inch))
+        story.append(Spacer(1, 0.15*inch))
 
-    # Update summary with final total
-    summary_data[0][3] = Paragraph(f"${total_amount:.2f}", summary_style)
+    # =================================================================
+    # PAYMENT TERMS
+    # =================================================================
 
-    story.append(Spacer(1, 0.1*inch))
-
-    # Payment terms
-    footer_style = ParagraphStyle(
-        'Footer',
+    payment_terms_style = ParagraphStyle(
+        'PaymentTerms',
         parent=styles['Normal'],
         fontSize=9,
-        textColor=colors.HexColor('#666666'),
-        alignment=TA_CENTER
+        alignment=TA_CENTER,
+        spaceAfter=0.15*inch
     )
 
-    story.append(Paragraph("<b>Payment Terms:</b> Due upon receipt", footer_style))
+    story.append(Paragraph("<b>Payment Terms:</b> Due upon receipt", payment_terms_style))
 
-    # Tear-off payment section - keep together on same page
-    tear_off_style = ParagraphStyle('TearOff', parent=styles['Normal'], fontSize=8)
-    tear_off_title = ParagraphStyle('TearOffTitle', parent=styles['Normal'], fontSize=9,
-                                    fontName='Helvetica-Bold', alignment=TA_CENTER)
+    # =================================================================
+    # PAYMENT STUB (Keep Together)
+    # =================================================================
 
-    # Create payment stub as a separate list to keep together
     payment_stub = []
     payment_stub.append(Spacer(1, 0.2*inch))
-    payment_stub.append(Paragraph("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -", footer_style))
-    payment_stub.append(Spacer(1, 0.1*inch))
-    payment_stub.append(Paragraph("<b>PAYMENT STUB - DETACH AND RETURN WITH PAYMENT</b>", tear_off_title))
+
+    # Dashed line
+    dash_style = ParagraphStyle('Dash', parent=styles['Normal'], fontSize=9, alignment=TA_CENTER)
+    payment_stub.append(Paragraph("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -", dash_style))
     payment_stub.append(Spacer(1, 0.1*inch))
 
-    payment_data = [
-        [Paragraph(f"<b>Invoice #:</b> {invoice_number}", tear_off_style),
-         Paragraph(f"<b>Amount Due:</b> ${total_amount:.2f}", tear_off_style),
-         Paragraph(f"<b>Pay To:</b>", tear_off_style)],
-        [Paragraph(f"<b>Client:</b> {client_info.get('name', client_data)}", tear_off_style),
-         Paragraph(f"<b>Due Date:</b> Upon Receipt", tear_off_style),
-         Paragraph("BWPrather Law", tear_off_style)],
-        [Paragraph(f"<b>Period:</b> {invoice_start} to {invoice_end}", tear_off_style),
-         Paragraph("", tear_off_style),
-         Paragraph(f"{letterhead_config.get('address', '')}", tear_off_style)],
-        [Paragraph("", tear_off_style),
-         Paragraph("", tear_off_style),
-         Paragraph(f"{letterhead_config.get('email', '')}", tear_off_style)],
+    stub_title_style = ParagraphStyle('StubTitle', parent=styles['Normal'], fontSize=10,
+                                     fontName='Helvetica-Bold', alignment=TA_CENTER)
+    payment_stub.append(Paragraph("PAYMENT REMITTANCE", stub_title_style))
+    payment_stub.append(Spacer(1, 0.1*inch))
+
+    stub_data = [
+        [Paragraph(f"<b>Invoice #:</b> {invoice_number}", normal_style),
+         Paragraph(f"<b>Amount Due:</b> ${grand_total:,.2f}", normal_style),
+         Paragraph("<b>Remit To:</b>", normal_style)],
+        [Paragraph(f"<b>Client:</b> {client_info.get('name', client_data)}", normal_style),
+         Paragraph(f"<b>Due:</b> Upon Receipt", normal_style),
+         Paragraph("BWPrather Law", normal_style)],
+        [Paragraph(f"<b>Period:</b> {invoice_start} to {invoice_end}", normal_style),
+         Paragraph("", normal_style),
+         Paragraph(letterhead_config.get('address', ''), normal_style)],
     ]
 
-    payment_table = Table(payment_data, colWidths=[2.5*inch, 2.4*inch, 2.4*inch])
-    payment_table.setStyle(TableStyle([
-        ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
-        ('TOPPADDING', (0, 0), (-1, -1), 4),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    stub_table = Table(stub_data, colWidths=[2.2*inch, 2.1*inch, 2.2*inch])
+    stub_table.setStyle(TableStyle([
+        ('BOX', (0, 0), (-1, -1), 1.5, NAVY),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
     ]))
-    payment_stub.append(payment_table)
+    payment_stub.append(stub_table)
 
-    # Use KeepTogether to prevent payment stub from breaking across pages
     story.append(KeepTogether(payment_stub))
 
     # Build PDF
     doc.build(story)
     buffer.seek(0)
     return buffer
+    # =================================================================
 
+    payment_stub = []
+    payment_stub.append(Spacer(1, 0.2*inch))
+
+    # Dashed line
+    dash_style = ParagraphStyle('Dash', parent=styles['Normal'], fontSize=9, alignment=TA_CENTER)
+    payment_stub.append(Paragraph("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -", dash_style))
+    payment_stub.append(Spacer(1, 0.1*inch))
+
+    stub_title_style = ParagraphStyle('StubTitle', parent=styles['Normal'], fontSize=10,
+                                     fontName='Helvetica-Bold', alignment=TA_CENTER)
+    payment_stub.append(Paragraph("PAYMENT REMITTANCE", stub_title_style))
+    payment_stub.append(Spacer(1, 0.1*inch))
+
+    stub_data = [
+        [Paragraph(f"<b>Invoice #:</b> {invoice_number}", normal_style),
+         Paragraph(f"<b>Amount Due:</b> ${grand_total:,.2f}", normal_style),
+         Paragraph("<b>Remit To:</b>", normal_style)],
+        [Paragraph(f"<b>Client:</b> {client_info.get('name', client_data)}", normal_style),
+         Paragraph(f"<b>Due:</b> Upon Receipt", normal_style),
+         Paragraph("BWPrather Law", normal_style)],
+        [Paragraph(f"<b>Period:</b> {invoice_start} to {invoice_end}", normal_style),
+         Paragraph("", normal_style),
+         Paragraph(letterhead_config.get('address', ''), normal_style)],
+    ]
+
+    stub_table = Table(stub_data, colWidths=[2.2*inch, 2.1*inch, 2.2*inch])
+    stub_table.setStyle(TableStyle([
+        ('BOX', (0, 0), (-1, -1), 1.5, NAVY),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.gray),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    payment_stub.append(stub_table)
+
+    story.append(KeepTogether(payment_stub))
+
+    # Build PDF
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
 def send_invoice_email(client_email, client_name, pdf_buffer, filename, config, letterhead_config):
     """Send invoice email with PDF attachment"""
     try:
