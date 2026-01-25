@@ -1804,6 +1804,11 @@ with tab1:
     )
 
     selected_client = None
+    generate_pdf_button = False
+    email_invoices_button = False
+    archive_button = False
+    generate_single_button = False
+
     if invoice_mode == "Single Client":
         # Load client list from Contacts sheet
         try:
@@ -1823,42 +1828,56 @@ with tab1:
             client_list = sorted(list(client_set))
 
             if client_list:
-                selected_client = st.selectbox(
-                    "Choose client:",
-                    options=client_list,
-                    help="Select a single client to generate invoice for"
-                )
+                # Dropdown and button side by side - dropdown 1/3 width, button 2/3 width
+                col_dropdown, col_button = st.columns([1, 2])
+
+                with col_dropdown:
+                    selected_client = st.selectbox(
+                        "Choose client:",
+                        options=client_list,
+                        help="Select a single client to generate invoice for"
+                    )
+
+                with col_button:
+                    st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)  # Align with dropdown
+                    generate_single_button = st.button(
+                        f"📄 Generate Invoice for {selected_client if selected_client else 'Client'}",
+                        type="primary",
+                        use_container_width=True,
+                        help=f"Generate PDF invoice for {selected_client}"
+                    )
             else:
                 st.warning("⚠️ No active clients found in Contacts sheet.")
         except Exception as e:
             st.error(f"❌ Error loading clients from Contacts sheet: {str(e)}")
             st.info("ℹ️ Make sure the Contacts sheet exists and has active clients.")
 
-    col1, col2, col3 = st.columns([1, 1, 1])
+    else:  # All Clients mode
+        col1, col2, col3 = st.columns([1, 1, 1])
 
-    with col1:
-        generate_pdf_button = st.button(
-            "📄 Generate All Invoices (PDF)",
-            type="primary",
-            use_container_width=True,
-            help="Create PDF invoices for all clients and save to Google Drive"
-        )
+        with col1:
+            generate_pdf_button = st.button(
+                "📄 Generate All Invoices (PDF)",
+                type="primary",
+                use_container_width=True,
+                help="Create PDF invoices for all clients and save to Google Drive"
+            )
 
-    with col2:
-        email_invoices_button = st.button(
-            "📧 Generate & Email All Invoices",
-            type="secondary",
-            use_container_width=True,
-            help="Create PDFs and email them to all clients"
-        )
+        with col2:
+            email_invoices_button = st.button(
+                "📧 Generate & Email All Invoices",
+                type="secondary",
+                use_container_width=True,
+                help="Create PDFs and email them to all clients"
+            )
 
-    with col3:
-        archive_button = st.button(
-            "📦 Archive Billing",
-            type="secondary",
-            use_container_width=True,
-            help="Create backup of spreadsheet in Google Drive"
-        )
+        with col3:
+            archive_button = st.button(
+                "📦 Archive Billing",
+                type="secondary",
+                use_container_width=True,
+                help="Create backup of spreadsheet in Google Drive"
+            )
 
     # Handle Generate All PDFs
     if generate_pdf_button:
@@ -2076,6 +2095,198 @@ with tab1:
 
         except Exception as e:
             st.error(f"❌ Error generating invoices: {str(e)}")
+            import traceback
+            st.code(traceback.format_exc())
+
+    # Handle Generate Single Client Invoice
+    if generate_single_button and selected_client:
+        try:
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+
+            status_text.text("🔐 Authenticating...")
+            progress_bar.progress(5)
+
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+
+            # Get Drive service
+            status_text.text("☁️ Connecting to Google Drive...")
+            progress_bar.progress(10)
+            drive_service = get_drive_service()
+
+            if not drive_service:
+                st.error("❌ Could not connect to Google Drive")
+                st.stop()
+
+            # Load config and letterhead
+            status_text.text("⚙️ Loading configuration...")
+            progress_bar.progress(15)
+
+            ws_config = sh.worksheet("Control_Panel")
+            config_data = ws_config.get_all_values()
+            config = {row[0]: row[1] for row in config_data if len(row) >= 2 and row[0] and row[1]}
+
+            # Get letterhead config
+            letterhead_config = {
+                'email': config.get('LetterheadEmail', 'bwpratherlaw@yahoo.com'),
+                'phone': config.get('LetterheadPhone', '949-433-1931'),
+                'address': config.get('LetterheadAddress', '')
+            }
+
+            # Load Comm_Fact data
+            status_text.text("📊 Loading billing data...")
+            progress_bar.progress(20)
+
+            ws_comm = sh.worksheet("Comm_Fact")
+            comm_data = ws_comm.get_all_values()
+
+            if len(comm_data) < 4:
+                st.error("❌ No billing data found. Please run 'Process Monthly Billing' first.")
+                st.stop()
+
+            # Parse data (header at row 3, data starts at row 4)
+            df_comm = pd.DataFrame(comm_data[3:], columns=comm_data[2])
+
+            if df_comm.empty:
+                st.error("❌ No billing data found for this period.")
+                st.stop()
+
+            # Load Contacts for client information
+            status_text.text("👥 Loading contact information...")
+            progress_bar.progress(30)
+
+            ws_contacts = sh.worksheet("Contacts")
+            contacts_data = ws_contacts.get_all_values()
+
+            # Build contact lookup dict
+            contact_lookup = {}
+            for row in contacts_data[1:]:
+                if len(row) >= 11:
+                    client_name = row[0]
+                    contact_lookup[client_name] = {
+                        'name': client_name,
+                        'email': row[4] if len(row) > 4 else '',
+                        'phone': row[5] if len(row) > 5 else '',
+                        'address': row[7] if len(row) > 7 else '',
+                        'city': row[8] if len(row) > 8 else '',
+                        'state': row[9] if len(row) > 9 else '',
+                        'zip': row[10] if len(row) > 10 else '',
+                        'represented_by': row[11] if len(row) > 11 else ''
+                    }
+
+                    city_state_zip_parts = []
+                    if row[8]: city_state_zip_parts.append(row[8])
+                    if row[9]: city_state_zip_parts.append(row[9])
+                    if row[10]: city_state_zip_parts.append(row[10])
+                    contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
+
+            # Load Invoice_Items
+            status_text.text("💼 Loading invoice items...")
+            progress_bar.progress(40)
+
+            ws_items = sh.worksheet("Invoice_Items")
+            items_data = ws_items.get_all_values()
+
+            invoice_items = {}
+            if len(items_data) > 1:
+                for row in items_data[1:]:
+                    if len(row) >= 5 and row[0]:
+                        client = row[0]
+                        if client not in invoice_items:
+                            invoice_items[client] = {'labor': [], 'fees': [], 'adjustments': [], 'other': []}
+
+                        item_type = row[1].lower() if len(row) > 1 else 'other'
+                        item = {
+                            'date': row[3] if len(row) > 3 else '',
+                            'description': row[2] if len(row) > 2 else '',
+                            'quantity': row[4] if len(row) > 4 else '1',
+                            'rate': row[5] if len(row) > 5 else '0',
+                            'amount': row[6] if len(row) > 6 else '0'
+                        }
+
+                        if 'labor' in item_type:
+                            invoice_items[client]['labor'].append(item)
+                        elif 'fee' in item_type:
+                            invoice_items[client]['fees'].append(item)
+                        elif 'adjust' in item_type or 'credit' in item_type or 'discount' in item_type:
+                            invoice_items[client]['adjustments'].append(item)
+                        else:
+                            invoice_items[client]['other'].append(item)
+
+            # Create month folder
+            status_text.text("📁 Creating month folder...")
+            progress_bar.progress(50)
+
+            invoice_start = config.get('InvoiceStartDate', '')
+            invoice_end = config.get('InvoiceEndDate', '')
+
+            try:
+                from datetime import datetime as dt
+                start_dt = dt.strptime(invoice_start, '%Y-%m-%d')
+                month_name = start_dt.strftime('%Y-%m %B')
+            except:
+                month_name = f"Invoices_{invoice_start}_to_{invoice_end}"
+
+            month_folder_id = create_or_get_month_folder(drive_service, INVOICES_FOLDER_ID, month_name)
+
+            if not month_folder_id:
+                st.error("❌ Could not create month folder in Google Drive")
+                st.stop()
+
+            # Generate PDF for selected client
+            status_text.text(f"📄 Generating invoice for {selected_client}...")
+            progress_bar.progress(70)
+
+            # Get client's communications
+            client_comm = df_comm[df_comm['ClientGroup'] == selected_client].to_dict('records')
+
+            if not client_comm:
+                st.warning(f"⚠️ No billing data found for {selected_client} in this period.")
+                st.stop()
+
+            # Get client info
+            client_info = contact_lookup.get(selected_client, {
+                'name': selected_client,
+                'email': '',
+                'phone': '',
+                'address': '',
+                'city_state_zip': '',
+                'represented_by': ''
+            })
+
+            # Get client's invoice items
+            client_items = invoice_items.get(selected_client, {'labor': [], 'fees': [], 'adjustments': [], 'other': []})
+
+            # Generate PDF
+            pdf_buffer = generate_invoice_pdf(selected_client, client_comm, config, letterhead_config, client_info, client_items)
+
+            # Upload to Drive
+            status_text.text("☁️ Uploading to Google Drive...")
+            progress_bar.progress(90)
+
+            filename = f"{selected_client} - {invoice_start} - {invoice_end}.pdf"
+            drive_link = upload_pdf_to_drive(drive_service, pdf_buffer, filename, month_folder_id)
+
+            status_text.text("✅ Invoice generated!")
+            progress_bar.progress(100)
+
+            if drive_link:
+                st.success(f"🎉 Successfully generated invoice for **{selected_client}**!")
+
+                col1, col2 = st.columns([3, 1])
+                with col1:
+                    st.markdown(f"**{selected_client}** - `{filename}`")
+                with col2:
+                    st.link_button("View PDF", drive_link, use_container_width=True)
+
+                st.info(f"📁 Invoice saved to Google Drive folder: **{month_name}**")
+            else:
+                st.error("❌ Failed to upload invoice to Google Drive")
+
+        except Exception as e:
+            st.error(f"❌ Error generating invoice: {str(e)}")
             import traceback
             st.code(traceback.format_exc())
 
