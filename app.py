@@ -712,6 +712,8 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
     info_table.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (1, 0), (1, 0), 0),  # No right padding on client box
     ]))
     story.append(info_table)
     story.append(Spacer(1, 0.2*inch))
@@ -825,13 +827,15 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
 
     summary_table = Table(summary_data, colWidths=[4.7*inch, 1*inch, 1.3*inch])
     summary_table.setStyle(TableStyle([
-        ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+        ('ALIGN', (1, 0), (2, -1), 'RIGHT'),  # Right-align hours and amounts
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
         # Blue line above total - FULL WIDTH
         ('LINEABOVE', (0, -1), (-1, -1), 2, NAVY),
         ('BACKGROUND', (0, -1), (-1, -1), LIGHT_GRAY),
+        # Ensure money is right-justified
+        ('ALIGNMENT', (2, 0), (2, -1), 'RIGHT'),
     ]))
     story.append(summary_table)
 
@@ -907,7 +911,7 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
                 continue
 
         # Column widths optimized
-        comm_table = Table(comm_rows, colWidths=[0.7*inch, 0.35*inch, 3.4*inch, 1.2*inch, 0.35*inch, 0.7*inch],
+        comm_table = Table(comm_rows, colWidths=[0.65*inch, 0.3*inch, 3.65*inch, 1.15*inch, 0.3*inch, 0.65*inch],
                            repeatRows=1)
 
         comm_table.setStyle(TableStyle([
@@ -916,29 +920,32 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 7),  # Smaller
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
-            ('TOPPADDING', (0, 0), (-1, 0), 6),
+            ('FONTSIZE', (0, 0), (-1, 0), 6),  # Even smaller for Type header
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
+            ('TOPPADDING', (0, 0), (-1, 0), 4),
 
             # Data rows
             ('FONTSIZE', (0, 1), (-1, -1), 7),
             ('TOPPADDING', (0, 1), (-1, -1), 2),
             ('BOTTOMPADDING', (0, 1), (-1, -1), 2),
-            ('LEFTPADDING', (0, 1), (-1, -1), 3),
-            ('RIGHTPADDING', (0, 1), (-1, -1), 3),
+            ('LEFTPADDING', (0, 1), (-1, -1), 2),
+            ('RIGHTPADDING', (0, 1), (-1, -1), 2),
 
-            # Alignment: Type, Min centered, Amount right-aligned, Contact centered
-            ('ALIGN', (1, 1), (1, -1), 'CENTER'),  # Type centered
+            # NO WRAPPING
+            ('WORDWRAP', (0, 0), (-1, -1), False),  # Prevent all wrapping
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+            # Alignment: Type centered, Min centered, Amount right, Contact centered
+            ('ALIGN', (1, 0), (1, -1), 'CENTER'),  # Type column centered (header and data)
             ('ALIGN', (3, 1), (3, -1), 'CENTER'),  # Contact centered
-            ('ALIGN', (4, 1), (4, -1), 'CENTER'),  # Min centered
-            ('ALIGN', (5, 1), (5, -1), 'RIGHT'),   # Amount right-aligned
+            ('ALIGN', (4, 0), (4, -1), 'CENTER'),  # Min centered (header and data)
+            ('ALIGN', (5, 0), (5, -1), 'RIGHT'),   # Amount right-aligned (header and data)
 
             # Alternating row colors
             ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
 
             # Grid
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ]))
 
         story.append(comm_table)
@@ -1333,6 +1340,8 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
     info_table.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (1, 0), (1, 0), 0),  # No right padding on client box
     ]))
     story.append(info_table)
     story.append(Spacer(1, 0.2*inch))
@@ -1446,13 +1455,15 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
 
     summary_table = Table(summary_data, colWidths=[4.7*inch, 1*inch, 1.3*inch])
     summary_table.setStyle(TableStyle([
-        ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+        ('ALIGN', (1, 0), (2, -1), 'RIGHT'),  # Right-align hours and amounts
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
         # Blue line above total - FULL WIDTH
         ('LINEABOVE', (0, -1), (-1, -1), 2, NAVY),
         ('BACKGROUND', (0, -1), (-1, -1), LIGHT_GRAY),
+        # Ensure money is right-justified
+        ('ALIGNMENT', (2, 0), (2, -1), 'RIGHT'),
     ]))
     story.append(summary_table)
 
@@ -1528,7 +1539,7 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
                 continue
 
         # Column widths optimized
-        comm_table = Table(comm_rows, colWidths=[0.7*inch, 0.35*inch, 3.4*inch, 1.2*inch, 0.35*inch, 0.7*inch],
+        comm_table = Table(comm_rows, colWidths=[0.65*inch, 0.3*inch, 3.65*inch, 1.15*inch, 0.3*inch, 0.65*inch],
                            repeatRows=1)
 
         comm_table.setStyle(TableStyle([
@@ -1537,29 +1548,32 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 7),  # Smaller
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
-            ('TOPPADDING', (0, 0), (-1, 0), 6),
+            ('FONTSIZE', (0, 0), (-1, 0), 6),  # Even smaller for Type header
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
+            ('TOPPADDING', (0, 0), (-1, 0), 4),
 
             # Data rows
             ('FONTSIZE', (0, 1), (-1, -1), 7),
             ('TOPPADDING', (0, 1), (-1, -1), 2),
             ('BOTTOMPADDING', (0, 1), (-1, -1), 2),
-            ('LEFTPADDING', (0, 1), (-1, -1), 3),
-            ('RIGHTPADDING', (0, 1), (-1, -1), 3),
+            ('LEFTPADDING', (0, 1), (-1, -1), 2),
+            ('RIGHTPADDING', (0, 1), (-1, -1), 2),
 
-            # Alignment: Type, Min centered, Amount right-aligned, Contact centered
-            ('ALIGN', (1, 1), (1, -1), 'CENTER'),  # Type centered
+            # NO WRAPPING
+            ('WORDWRAP', (0, 0), (-1, -1), False),  # Prevent all wrapping
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+            # Alignment: Type centered, Min centered, Amount right, Contact centered
+            ('ALIGN', (1, 0), (1, -1), 'CENTER'),  # Type column centered (header and data)
             ('ALIGN', (3, 1), (3, -1), 'CENTER'),  # Contact centered
-            ('ALIGN', (4, 1), (4, -1), 'CENTER'),  # Min centered
-            ('ALIGN', (5, 1), (5, -1), 'RIGHT'),   # Amount right-aligned
+            ('ALIGN', (4, 0), (4, -1), 'CENTER'),  # Min centered (header and data)
+            ('ALIGN', (5, 0), (5, -1), 'RIGHT'),   # Amount right-aligned (header and data)
 
             # Alternating row colors
             ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]),
 
             # Grid
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ]))
 
         story.append(comm_table)
@@ -2467,6 +2481,7 @@ with tab1:
                     from_name = row['From: (Name)']
                     to_name = row['To: (Name)']
                     subject = row['Subject']
+                    email_summary = row.get('EmailSummary', row['Subject'])  # Use summary if available
 
                     if from_addr == my_email:
                         direction = 'SENT'
@@ -2512,7 +2527,7 @@ with tab1:
                         'BilledMinutes': billed_minutes,
                         'BilledHours': billed_hours,
                         'BilledAmount': billed_amount,
-                        'Detail': subject,
+                        'Detail': email_summary,
                         'Role': party_side,
                         'ClientGroup': client_group,
                         'PartySide': party_side,
@@ -2857,9 +2872,11 @@ with tab1:
 
                         item_type = row[1].lower() if len(row) > 1 else 'other'
                         item = {
+                            'date': row[3] if len(row) > 3 else '',
                             'description': row[2] if len(row) > 2 else '',
-                            'quantity': row[3] if len(row) > 3 else '1',
-                            'amount': row[4] if len(row) > 4 else '0'
+                            'quantity': row[4] if len(row) > 4 else '1',
+                            'rate': row[5] if len(row) > 5 else '0',
+                            'amount': row[6] if len(row) > 6 else '0'
                         }
 
                         if 'labor' in item_type:
@@ -3061,9 +3078,11 @@ with tab1:
 
                         item_type = row[1].lower() if len(row) > 1 else 'other'
                         item = {
+                            'date': row[3] if len(row) > 3 else '',
                             'description': row[2] if len(row) > 2 else '',
-                            'quantity': row[3] if len(row) > 3 else '1',
-                            'amount': row[4] if len(row) > 4 else '0'
+                            'quantity': row[4] if len(row) > 4 else '1',
+                            'rate': row[5] if len(row) > 5 else '0',
+                            'amount': row[6] if len(row) > 6 else '0'
                         }
 
                         if 'labor' in item_type:
