@@ -680,35 +680,6 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
     story.append(Spacer(1, 0.15*inch))
     story.append(Paragraph("DETAILED BILLING", section_header_style))
 
-    # COMMUNICATIONS
-    if comm_data:
-        sorted_comm_data = sorted(comm_data, key=lambda x: x.get('DateTime', ''))
-        story.append(Paragraph("<i>Communications (Calls, Emails, Texts)</i>", normal_style))
-        story.append(Spacer(1, 0.05*inch))
-
-        comm_headers = [Paragraph("<b>Date</b>", table_header_style), Paragraph("<b>TY</b>", table_header_style), Paragraph("<b>Description</b>", table_header_style), Paragraph("<b>Contact</b>", table_header_style), Paragraph("<b>M</b>", table_header_style), Paragraph("<b>Amount</b>", table_header_style)]
-        comm_rows = [comm_headers]
-
-        for comm in sorted_comm_data:
-            try:
-                date_str = comm.get('DateTime', '')[:10]
-                medium, direction = comm.get('Medium', '').upper(), comm.get('Direction', '').upper()
-                type_code = 'ER' if 'EMAIL' in medium and 'RECEIV' in direction else 'ES' if 'EMAIL' in medium else 'CI' if 'CALL' in medium and 'INCOM' in direction else 'CO' if 'CALL' in medium else 'TR' if 'TEXT' in medium and 'RECEIV' in direction else 'TS' if 'TEXT' in medium else medium[:2]
-                description = (comm.get('Detail', '') or '')[:80]
-                contact = comm.get('CounterpartyKey', '')
-                contact_display = truncate_email(contact, 20) if '@' in contact else format_phone_number(contact) if contact else ''
-                minutes = comm.get('BilledMinutes', '0')
-                amount = float(comm.get('BilledAmount', 0) or 0)
-
-                comm_rows.append([Paragraph(date_str, table_cell_style), Paragraph(type_code, table_cell_style), Paragraph(description, table_cell_style), Paragraph(contact_display, table_cell_style), Paragraph(str(minutes), table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
-            except: pass
-
-        comm_table = Table(comm_rows, colWidths=[0.65*inch, 0.25*inch, 3.75*inch, 1.15*inch, 0.25*inch, 0.65*inch], repeatRows=1)
-        comm_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 2), ('BOTTOMPADDING', (0, 1), (-1, -1), 2), ('LEFTPADDING', (0, 1), (-1, -1), 2), ('RIGHTPADDING', (0, 1), (-1, -1), 2), ('WORDWRAP', (0, 0), (-1, -1), 'CJK'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, -1), 'CENTER'), ('ALIGN', (3, 1), (3, -1), 'CENTER'), ('ALIGN', (4, 0), (4, -1), 'CENTER'), ('ALIGN', (5, 0), (5, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey)]))
-        story.append(comm_table)
-        story.append(Spacer(1, 0.1*inch))
-        story.append(Paragraph("<b>Column Headers:</b> TY=Type (ER=Email Received, ES=Email Sent, CI=Call Incoming, CO=Call Outgoing, TR=Text Received, TS=Text Sent), M=Minutes", small_style))
-
     # LABOR
     if client_items.get('labor'):
         story.append(Spacer(1, 0.15*inch))
@@ -752,6 +723,36 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
         fees_table = Table(fees_rows, colWidths=[5.5*inch, 1.0*inch], repeatRows=1)
         fees_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 3), ('BOTTOMPADDING', (0, 1), (-1, -1), 3), ('ALIGN', (1, 1), (1, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
         story.append(fees_table)
+
+    # COMMUNICATIONS (MIDDLE)
+    if comm_data:
+        sorted_comm_data = sorted(comm_data, key=lambda x: x.get('DateTime', ''))
+        story.append(Spacer(1, 0.15*inch))
+        story.append(Paragraph("<i>Communications (Calls, Emails, Texts)</i>", normal_style))
+        story.append(Spacer(1, 0.05*inch))
+
+        comm_headers = [Paragraph("<b>Date</b>", table_header_style), Paragraph("<b>TY</b>", table_header_style), Paragraph("<b>Description</b>", table_header_style), Paragraph("<b>Contact</b>", table_header_style), Paragraph("<b>M</b>", table_header_style), Paragraph("<b>Amount</b>", table_header_style)]
+        comm_rows = [comm_headers]
+
+        for comm in sorted_comm_data:
+            try:
+                date_str = comm.get('DateTime', '')[:10]
+                medium, direction = comm.get('Medium', '').upper(), comm.get('Direction', '').upper()
+                type_code = 'ER' if 'EMAIL' in medium and 'RECEIV' in direction else 'ES' if 'EMAIL' in medium else 'CI' if 'CALL' in medium and 'INCOM' in direction else 'CO' if 'CALL' in medium else 'TR' if 'TEXT' in medium and 'RECEIV' in direction else 'TS' if 'TEXT' in medium else medium[:2]
+                description = (comm.get('Detail', '') or '')[:80]
+                contact = comm.get('CounterpartyKey', '')
+                contact_display = truncate_email(contact, 20) if '@' in contact else format_phone_number(contact) if contact else ''
+                minutes = comm.get('BilledMinutes', '0')
+                amount = float(comm.get('BilledAmount', 0) or 0)
+
+                comm_rows.append([Paragraph(date_str, table_cell_style), Paragraph(type_code, table_cell_style), Paragraph(description, table_cell_style), Paragraph(contact_display, table_cell_style), Paragraph(str(minutes), table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
+            except: pass
+
+        comm_table = Table(comm_rows, colWidths=[0.65*inch, 0.25*inch, 3.75*inch, 1.15*inch, 0.25*inch, 0.65*inch], repeatRows=1)
+        comm_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 2), ('BOTTOMPADDING', (0, 1), (-1, -1), 2), ('LEFTPADDING', (0, 1), (-1, -1), 2), ('RIGHTPADDING', (0, 1), (-1, -1), 2), ('WORDWRAP', (0, 0), (-1, -1), 'CJK'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, -1), 'CENTER'), ('ALIGN', (3, 1), (3, -1), 'CENTER'), ('ALIGN', (4, 0), (4, -1), 'CENTER'), ('ALIGN', (5, 0), (5, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey)]))
+        story.append(comm_table)
+        story.append(Spacer(1, 0.1*inch))
+        story.append(Paragraph("<b>Column Headers:</b> TY=Type (ER=Email Received, ES=Email Sent, CI=Call Incoming, CO=Call Outgoing, TR=Text Received, TS=Text Sent), M=Minutes", small_style))
 
     # ADJUSTMENTS
     if client_items.get('adjustments'):
@@ -1679,6 +1680,9 @@ with tab1:
             status_text.text("✅ Processing complete!")
 
             # Store statistics
+            # Get list of clients for single-client invoice generation
+            client_list = sorted(comm_fact_df[comm_fact_df['ClientGroup'] != 'Unassigned']['ClientGroup'].unique().tolist())
+
             st.session_state.stats = {
                 'total': len(comm_fact_df),
                 'emails': sum(comm_fact_df['Medium'] == 'Email'),
@@ -1688,7 +1692,8 @@ with tab1:
                 'unmatched': len(unmatched_contacts),
                 'hours': comm_fact_df['BilledHours'].apply(lambda x: float(x) if x else 0).sum(),
                 'amount': comm_fact_df['BilledAmount'].apply(lambda x: float(x) if x else 0).sum(),
-                'clients': comm_fact_df[comm_fact_df['ClientGroup'] != 'Unassigned']['ClientGroup'].nunique()
+                'clients': comm_fact_df[comm_fact_df['ClientGroup'] != 'Unassigned']['ClientGroup'].nunique(),
+                'client_list': client_list
             }
 
             st.session_state.processing_complete = True
@@ -1779,14 +1784,39 @@ with tab1:
     st.subheader("Step 5: Generate & Send Invoices (Automated)")
 
     st.markdown("""
-    **Generate professional PDF invoices and email them to all clients with one click!**
+    **Generate professional PDF invoices and email them to clients!**
 
     The system will:
-    - ✅ Create professional PDF invoices for each client
+    - ✅ Create professional PDF invoices
     - ✅ Upload PDFs to Google Drive (organized by month)
     - ✅ Optionally email invoices directly to clients
     - ✅ Use custom letterhead from Control_Panel settings
     """)
+
+    # Client selector
+    st.markdown("#### Select Client(s)")
+    invoice_mode = st.radio(
+        "Generate invoices for:",
+        ["All Clients", "Single Client"],
+        horizontal=True,
+        help="Choose whether to generate invoices for all clients or test with a single client"
+    )
+
+    selected_client = None
+    if invoice_mode == "Single Client":
+        # Get list of clients from session stats if available
+        if 'stats' in st.session_state and 'clients' in st.session_state.stats:
+            client_list = st.session_state.stats.get('client_list', [])
+            if client_list:
+                selected_client = st.selectbox(
+                    "Choose client:",
+                    options=client_list,
+                    help="Select a single client to generate invoice for"
+                )
+            else:
+                st.warning("⚠️ No clients found. Run 'Process Monthly Billing' first.")
+        else:
+            st.info("ℹ️ Run 'Process Monthly Billing' first to see client list")
 
     col1, col2, col3 = st.columns([1, 1, 1])
 
@@ -1937,9 +1967,17 @@ with tab1:
                         else:
                             invoice_items[client]['other'].append(item)
 
-            # Get clients
-            clients = df_comm['ClientGroup'].unique()
-            clients = [c for c in clients if c and c != '']
+            # Get clients - filter by selection if single client mode
+            all_clients = df_comm['ClientGroup'].unique()
+            all_clients = [c for c in all_clients if c and c != '']
+
+            if selected_client and invoice_mode == "Single Client":
+                clients = [selected_client] if selected_client in all_clients else []
+                if not clients:
+                    st.error(f"❌ Client '{selected_client}' not found in billing data.")
+                    st.stop()
+            else:
+                clients = all_clients
 
             if not clients:
                 st.error("❌ No clients found in billing data.")
@@ -2143,8 +2181,17 @@ with tab1:
                         else:
                             invoice_items[client]['other'].append(item)
 
-            clients = df_comm['ClientGroup'].unique()
-            clients = [c for c in clients if c and c != '']
+            # Get clients - filter by selection if single client mode
+            all_clients = df_comm['ClientGroup'].unique()
+            all_clients = [c for c in all_clients if c and c != '']
+
+            if selected_client and invoice_mode == "Single Client":
+                clients = [selected_client] if selected_client in all_clients else []
+                if not clients:
+                    st.error(f"❌ Client '{selected_client}' not found in billing data.")
+                    st.stop()
+            else:
+                clients = all_clients
 
             if not clients:
                 st.error("❌ No clients found in billing data.")
