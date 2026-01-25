@@ -17,7 +17,7 @@ from email.header import decode_header
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.lib.units import inch
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage, KeepTogether
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT, TA_LEFT
 from reportlab.pdfgen import canvas
@@ -492,7 +492,7 @@ def upload_pdf_to_drive(drive_service, pdf_buffer, filename, folder_id):
         st.error(f"Error uploading PDF to Drive: {str(e)}")
         return None
 
-def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, client_info):
+def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, client_info, invoice_items):
     """
     Generate a professional PDF invoice for a client
 
@@ -502,6 +502,7 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
         config: Control_Panel configuration dict
         letterhead_config: Letterhead settings (email, phone, address, logo)
         client_info: Client contact information (address, email, phone, represented_by)
+        invoice_items: Dict with labor, fees, adjustments, other charges
 
     Returns:
         BytesIO buffer containing the PDF
@@ -556,7 +557,11 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
 
     # Invoice details and client info side by side
     invoice_date = config.get('InvoiceDate', datetime.now().strftime('%Y-%m-%d'))
-    invoice_number = config.get('NextInvoiceNumber', '1001')
+    invoice_prefix = config.get('InvoicePrefix', 'BWP')
+    invoice_num = config.get('NextInvoiceNumber', '1')
+    # Format invoice number with 3-digit padding: BWP-2026-001
+    invoice_year = datetime.now().year
+    invoice_number = f"{invoice_prefix}-{invoice_year}-{int(invoice_num):03d}"
     invoice_start = config.get('InvoiceStartDate', '')
     invoice_end = config.get('InvoiceEndDate', '')
 
@@ -679,7 +684,144 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
     ]))
 
     story.append(comm_table)
-    story.append(Spacer(1, 0.2*inch))
+    story.append(Spacer(1, 0.15*inch))
+
+    # Add Labor section
+    if invoice_items.get('labor'):
+        story.append(Paragraph("<b>Labor</b>", bold_small_style))
+        labor_data = [[Paragraph("<b>Description</b>", header_style_white),
+                       Paragraph("<b>Qty</b>", header_style_white),
+                       Paragraph("<b>Amount</b>", header_style_white)]]
+
+        for item in invoice_items['labor']:
+            try:
+                amt = float(item.get('amount', 0) or 0)
+                total_amount += amt
+            except (ValueError, TypeError):
+                amt = 0
+
+            labor_data.append([
+                Paragraph(str(item.get('description', '')), tiny_style),
+                Paragraph(str(item.get('quantity', '1')), tiny_style),
+                Paragraph(f"${amt:.2f}", tiny_style)
+            ])
+
+        labor_table = Table(labor_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        labor_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
+            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
+            ('TOPPADDING', (0, 0), (-1, -1), 2),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+        ]))
+        story.append(labor_table)
+        story.append(Spacer(1, 0.1*inch))
+
+    # Add Fees section
+    if invoice_items.get('fees'):
+        story.append(Paragraph("<b>Fees & Charges</b>", bold_small_style))
+        fees_data = [[Paragraph("<b>Description</b>", header_style_white),
+                      Paragraph("<b>Qty</b>", header_style_white),
+                      Paragraph("<b>Amount</b>", header_style_white)]]
+
+        for item in invoice_items['fees']:
+            try:
+                amt = float(item.get('amount', 0) or 0)
+                total_amount += amt
+            except (ValueError, TypeError):
+                amt = 0
+
+            fees_data.append([
+                Paragraph(str(item.get('description', '')), tiny_style),
+                Paragraph(str(item.get('quantity', '1')), tiny_style),
+                Paragraph(f"${amt:.2f}", tiny_style)
+            ])
+
+        fees_table = Table(fees_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        fees_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
+            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
+            ('TOPPADDING', (0, 0), (-1, -1), 2),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+        ]))
+        story.append(fees_table)
+        story.append(Spacer(1, 0.1*inch))
+
+    # Add Adjustments section
+    if invoice_items.get('adjustments'):
+        story.append(Paragraph("<b>Adjustments & Credits</b>", bold_small_style))
+        adj_data = [[Paragraph("<b>Description</b>", header_style_white),
+                     Paragraph("<b>Qty</b>", header_style_white),
+                     Paragraph("<b>Amount</b>", header_style_white)]]
+
+        for item in invoice_items['adjustments']:
+            try:
+                amt = float(item.get('amount', 0) or 0)
+                total_amount += amt  # Adjustments can be negative
+            except (ValueError, TypeError):
+                amt = 0
+
+            adj_data.append([
+                Paragraph(str(item.get('description', '')), tiny_style),
+                Paragraph(str(item.get('quantity', '1')), tiny_style),
+                Paragraph(f"${amt:.2f}", tiny_style)
+            ])
+
+        adj_table = Table(adj_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        adj_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
+            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
+            ('TOPPADDING', (0, 0), (-1, -1), 2),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+        ]))
+        story.append(adj_table)
+        story.append(Spacer(1, 0.1*inch))
+
+    # Add Other Charges section
+    if invoice_items.get('other'):
+        story.append(Paragraph("<b>Other Charges</b>", bold_small_style))
+        other_data = [[Paragraph("<b>Description</b>", header_style_white),
+                       Paragraph("<b>Qty</b>", header_style_white),
+                       Paragraph("<b>Amount</b>", header_style_white)]]
+
+        for item in invoice_items['other']:
+            try:
+                amt = float(item.get('amount', 0) or 0)
+                total_amount += amt
+            except (ValueError, TypeError):
+                amt = 0
+
+            other_data.append([
+                Paragraph(str(item.get('description', '')), tiny_style),
+                Paragraph(str(item.get('quantity', '1')), tiny_style),
+                Paragraph(f"${amt:.2f}", tiny_style)
+            ])
+
+        other_table = Table(other_data, colWidths=[5*inch, 1*inch, 1.3*inch])
+        other_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4788')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('ALIGN', (1, 0), (2, -1), 'RIGHT'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cccccc')),
+            ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
+            ('TOPPADDING', (0, 0), (-1, -1), 2),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+        ]))
+        story.append(other_table)
+        story.append(Spacer(1, 0.1*inch))
+
+    # Update summary with final total
+    summary_data[0][3] = Paragraph(f"${total_amount:.2f}", summary_style)
+
+    story.append(Spacer(1, 0.1*inch))
 
     # Payment terms
     footer_style = ParagraphStyle(
@@ -691,35 +833,46 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
     )
 
     story.append(Paragraph("<b>Payment Terms:</b> Due upon receipt", footer_style))
-    story.append(Spacer(1, 0.2*inch))
 
-    # Tear-off payment section
+    # Tear-off payment section - keep together on same page
     tear_off_style = ParagraphStyle('TearOff', parent=styles['Normal'], fontSize=8)
     tear_off_title = ParagraphStyle('TearOffTitle', parent=styles['Normal'], fontSize=9,
                                     fontName='Helvetica-Bold', alignment=TA_CENTER)
 
-    # Dashed line
-    story.append(Paragraph("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -", footer_style))
-    story.append(Spacer(1, 0.1*inch))
-    story.append(Paragraph("<b>PAYMENT STUB - DETACH AND RETURN WITH PAYMENT</b>", tear_off_title))
-    story.append(Spacer(1, 0.1*inch))
+    # Create payment stub as a separate list to keep together
+    payment_stub = []
+    payment_stub.append(Spacer(1, 0.2*inch))
+    payment_stub.append(Paragraph("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -", footer_style))
+    payment_stub.append(Spacer(1, 0.1*inch))
+    payment_stub.append(Paragraph("<b>PAYMENT STUB - DETACH AND RETURN WITH PAYMENT</b>", tear_off_title))
+    payment_stub.append(Spacer(1, 0.1*inch))
 
     payment_data = [
         [Paragraph(f"<b>Invoice #:</b> {invoice_number}", tear_off_style),
-         Paragraph(f"<b>Amount Due:</b> ${total_amount:.2f}", tear_off_style)],
+         Paragraph(f"<b>Amount Due:</b> ${total_amount:.2f}", tear_off_style),
+         Paragraph(f"<b>Pay To:</b>", tear_off_style)],
         [Paragraph(f"<b>Client:</b> {client_info.get('name', client_data)}", tear_off_style),
-         Paragraph(f"<b>Due Date:</b> Upon Receipt", tear_off_style)],
+         Paragraph(f"<b>Due Date:</b> Upon Receipt", tear_off_style),
+         Paragraph("BWPrather Law", tear_off_style)],
         [Paragraph(f"<b>Period:</b> {invoice_start} to {invoice_end}", tear_off_style),
-         Paragraph("", tear_off_style)],
+         Paragraph("", tear_off_style),
+         Paragraph(f"{letterhead_config.get('address', '')}", tear_off_style)],
+        [Paragraph("", tear_off_style),
+         Paragraph("", tear_off_style),
+         Paragraph(f"{letterhead_config.get('email', '')}", tear_off_style)],
     ]
 
-    payment_table = Table(payment_data, colWidths=[3.8*inch, 3.5*inch])
+    payment_table = Table(payment_data, colWidths=[2.5*inch, 2.4*inch, 2.4*inch])
     payment_table.setStyle(TableStyle([
         ('BOX', (0, 0), (-1, -1), 1, colors.HexColor('#1f4788')),
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
     ]))
-    story.append(payment_table)
+    payment_stub.append(payment_table)
+
+    # Use KeepTogether to prevent payment stub from breaking across pages
+    story.append(KeepTogether(payment_stub))
 
     # Build PDF
     doc.build(story)
@@ -1781,6 +1934,38 @@ with tab1:
 
                     contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
 
+            # Load Invoice_Items for fees, labor, adjustments
+            status_text.text("💼 Loading invoice items (fees, labor, adjustments)...")
+            progress_bar.progress(28)
+
+            ws_items = sh.worksheet("Invoice_Items")
+            items_data = ws_items.get_all_values()
+
+            # Parse Invoice_Items (header at row 1, data starts at row 2)
+            invoice_items = {}
+            if len(items_data) > 1:
+                for row in items_data[1:]:
+                    if len(row) >= 5 and row[0]:  # ClientGroup, Type, Description, Quantity, Amount
+                        client = row[0]
+                        if client not in invoice_items:
+                            invoice_items[client] = {'labor': [], 'fees': [], 'adjustments': [], 'other': []}
+
+                        item_type = row[1].lower() if len(row) > 1 else 'other'
+                        item = {
+                            'description': row[2] if len(row) > 2 else '',
+                            'quantity': row[3] if len(row) > 3 else '1',
+                            'amount': row[4] if len(row) > 4 else '0'
+                        }
+
+                        if 'labor' in item_type:
+                            invoice_items[client]['labor'].append(item)
+                        elif 'fee' in item_type:
+                            invoice_items[client]['fees'].append(item)
+                        elif 'adjust' in item_type or 'credit' in item_type or 'discount' in item_type:
+                            invoice_items[client]['adjustments'].append(item)
+                        else:
+                            invoice_items[client]['other'].append(item)
+
             # Get clients
             clients = df_comm['ClientGroup'].unique()
             clients = [c for c in clients if c and c != '']
@@ -1831,8 +2016,11 @@ with tab1:
                     'represented_by': ''
                 })
 
+                # Get client's invoice items
+                client_items = invoice_items.get(client, {'labor': [], 'fees': [], 'adjustments': [], 'other': []})
+
                 # Generate PDF
-                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info)
+                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info, client_items)
 
                 # Upload to Drive
                 filename = f"{client} - {invoice_start} - {invoice_end}.pdf"
@@ -1951,6 +2139,37 @@ with tab1:
 
                     contact_lookup[client_name]['city_state_zip'] = ', '.join(city_state_zip_parts)
 
+            # Load Invoice_Items
+            status_text.text("💼 Loading invoice items...")
+            progress_bar.progress(28)
+
+            ws_items = sh.worksheet("Invoice_Items")
+            items_data = ws_items.get_all_values()
+
+            invoice_items = {}
+            if len(items_data) > 1:
+                for row in items_data[1:]:
+                    if len(row) >= 5 and row[0]:
+                        client = row[0]
+                        if client not in invoice_items:
+                            invoice_items[client] = {'labor': [], 'fees': [], 'adjustments': [], 'other': []}
+
+                        item_type = row[1].lower() if len(row) > 1 else 'other'
+                        item = {
+                            'description': row[2] if len(row) > 2 else '',
+                            'quantity': row[3] if len(row) > 3 else '1',
+                            'amount': row[4] if len(row) > 4 else '0'
+                        }
+
+                        if 'labor' in item_type:
+                            invoice_items[client]['labor'].append(item)
+                        elif 'fee' in item_type:
+                            invoice_items[client]['fees'].append(item)
+                        elif 'adjust' in item_type or 'credit' in item_type or 'discount' in item_type:
+                            invoice_items[client]['adjustments'].append(item)
+                        else:
+                            invoice_items[client]['other'].append(item)
+
             clients = df_comm['ClientGroup'].unique()
             clients = [c for c in clients if c and c != '']
 
@@ -2000,8 +2219,11 @@ with tab1:
                     'represented_by': ''
                 })
 
+                # Get client's invoice items
+                client_items = invoice_items.get(client, {'labor': [], 'fees': [], 'adjustments': [], 'other': []})
+
                 # Generate PDF
-                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info)
+                pdf_buffer = generate_invoice_pdf(client, client_comm, config, letterhead_config, client_info, client_items)
 
                 # Upload to Drive
                 filename = f"{client} - {invoice_start} - {invoice_end}.pdf"
