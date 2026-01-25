@@ -71,19 +71,41 @@ def get_credentials_file():
 
                 # Create authorized_user.json from secrets
                 if "authorized_user" in st.secrets:
-                    with open(authorized_user_path, "w") as f:
+                    try:
                         # Convert secrets to dict, preserving lists
+                        auth_secrets = st.secrets["authorized_user"]
                         auth_dict = {
-                            "refresh_token": st.secrets["authorized_user"].get("refresh_token", ""),
-                            "token_uri": st.secrets["authorized_user"].get("token_uri", "https://oauth2.googleapis.com/token"),
-                            "client_id": st.secrets["authorized_user"].get("client_id", ""),
-                            "client_secret": st.secrets["authorized_user"].get("client_secret", ""),
-                            "scopes": list(st.secrets["authorized_user"].get("scopes", [])),
-                            "universe_domain": st.secrets["authorized_user"].get("universe_domain", "googleapis.com"),
-                            "account": st.secrets["authorized_user"].get("account", ""),
-                            "expiry": st.secrets["authorized_user"].get("expiry", "")
+                            "refresh_token": str(auth_secrets["refresh_token"]),
+                            "token_uri": str(auth_secrets["token_uri"]),
+                            "client_id": str(auth_secrets["client_id"]),
+                            "client_secret": str(auth_secrets["client_secret"]),
                         }
-                        json.dump(auth_dict, f)
+
+                        # Handle scopes - might be a string or list
+                        scopes = auth_secrets["scopes"]
+                        if isinstance(scopes, str):
+                            # If it's a string, try to parse it as JSON array
+                            import ast
+                            try:
+                                auth_dict["scopes"] = ast.literal_eval(scopes)
+                            except:
+                                auth_dict["scopes"] = [scopes]
+                        else:
+                            auth_dict["scopes"] = list(scopes)
+
+                        # Optional fields
+                        if "universe_domain" in auth_secrets:
+                            auth_dict["universe_domain"] = str(auth_secrets["universe_domain"])
+                        if "account" in auth_secrets:
+                            auth_dict["account"] = str(auth_secrets["account"])
+                        if "expiry" in auth_secrets:
+                            auth_dict["expiry"] = str(auth_secrets["expiry"])
+
+                        with open(authorized_user_path, "w") as f:
+                            json.dump(auth_dict, f)
+                    except KeyError as e:
+                        st.error(f"❌ Missing required field in authorized_user secrets: {str(e)}")
+                        st.stop()
                 else:
                     # If no authorized_user in secrets, create empty file
                     # gspread.oauth() will generate new token
