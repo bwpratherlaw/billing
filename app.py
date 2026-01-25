@@ -72,7 +72,17 @@ def get_credentials_file():
                 # Create authorized_user.json from secrets
                 if "authorized_user" in st.secrets:
                     with open(authorized_user_path, "w") as f:
-                        auth_dict = dict(st.secrets["authorized_user"])
+                        # Convert secrets to dict, preserving lists
+                        auth_dict = {
+                            "refresh_token": st.secrets["authorized_user"].get("refresh_token", ""),
+                            "token_uri": st.secrets["authorized_user"].get("token_uri", "https://oauth2.googleapis.com/token"),
+                            "client_id": st.secrets["authorized_user"].get("client_id", ""),
+                            "client_secret": st.secrets["authorized_user"].get("client_secret", ""),
+                            "scopes": list(st.secrets["authorized_user"].get("scopes", [])),
+                            "universe_domain": st.secrets["authorized_user"].get("universe_domain", "googleapis.com"),
+                            "account": st.secrets["authorized_user"].get("account", ""),
+                            "expiry": st.secrets["authorized_user"].get("expiry", "")
+                        }
                         json.dump(auth_dict, f)
                 else:
                     # If no authorized_user in secrets, create empty file
