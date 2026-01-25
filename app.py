@@ -1309,6 +1309,25 @@ with tab1:
             progress_bar.progress(10)
 
             creds_file, auth_file = get_credentials_file()
+
+            # Debug: Show file paths and contents
+            st.write(f"DEBUG: Credentials file: {creds_file}")
+            st.write(f"DEBUG: Authorized user file: {auth_file}")
+
+            if os.path.exists(auth_file):
+                with open(auth_file, 'r') as f:
+                    auth_content = f.read()
+                    st.write(f"DEBUG: Auth file size: {len(auth_content)} bytes")
+                    if len(auth_content) < 500:  # Only show if small
+                        st.write(f"DEBUG: Auth file content: {auth_content}")
+                    try:
+                        auth_data = json.loads(auth_content)
+                        st.write(f"DEBUG: Auth file keys: {list(auth_data.keys())}")
+                    except:
+                        st.write("DEBUG: Auth file is not valid JSON!")
+            else:
+                st.write("DEBUG: Auth file does NOT exist!")
+
             gc = gspread.oauth(
                 credentials_filename=creds_file,
                 authorized_user_filename=auth_file
