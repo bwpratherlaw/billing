@@ -1044,7 +1044,7 @@ with tab1:
                     ws_contacts = sh.worksheet("Contacts")
                     contacts_data = ws_contacts.get_all_values()
                     contacts_dict = {}
-                    for row in contacts_data[32:]:
+                    for row in contacts_data[1:]:
                         if len(row) >= 7 and row[6].upper() == 'Y':
                             phone_digits = row[5].strip() if row[5] else ''
                             if phone_digits:
@@ -1342,8 +1342,8 @@ with tab1:
             contacts_data = ws_contacts.get_all_values()
 
             contacts_list = []
-            # Header is at row 31 (index 31), data starts at row 32 (index 32)
-            for row in contacts_data[32:]:
+            # Header is at row 1 (index 0), data starts at row 2 (index 1)
+            for row in contacts_data[1:]:
                 if len(row) >= 7 and row[6].upper() == 'Y':
                     contacts_list.append({
                         'ClientGroup': row[0],
@@ -1707,12 +1707,12 @@ with tab1:
             ws_comm = sh.worksheet("Comm_Fact")
             comm_data = ws_comm.get_all_values()
 
-            if len(comm_data) < 33:
+            if len(comm_data) < 4:
                 st.error("❌ No billing data found. Please run 'Process Monthly Billing' first.")
                 st.stop()
 
-            # Parse data (header at row 32, data starts at row 33)
-            df_comm = pd.DataFrame(comm_data[33:], columns=comm_data[32])
+            # Parse data (header at row 3, data starts at row 4)
+            df_comm = pd.DataFrame(comm_data[3:], columns=comm_data[2])
 
             if df_comm.empty:
                 st.error("❌ No billing data found for this period.")
@@ -1725,9 +1725,9 @@ with tab1:
             ws_contacts = sh.worksheet("Contacts")
             contacts_data = ws_contacts.get_all_values()
 
-            # Build contact lookup dict (assuming header at row 31, data starts at row 32)
+            # Build contact lookup dict (header at row 1, data starts at row 2)
             contact_lookup = {}
-            for row in contacts_data[32:]:
+            for row in contacts_data[1:]:
                 if len(row) >= 11:  # Updated for new address columns
                     client_name = row[0]  # ClientGroup column
                     contact_lookup[client_name] = {
@@ -1880,11 +1880,11 @@ with tab1:
             ws_comm = sh.worksheet("Comm_Fact")
             comm_data = ws_comm.get_all_values()
 
-            if len(comm_data) < 33:
+            if len(comm_data) < 4:
                 st.error("❌ No billing data found. Please run 'Process Monthly Billing' first.")
                 st.stop()
 
-            df_comm = pd.DataFrame(comm_data[33:], columns=comm_data[32])
+            df_comm = pd.DataFrame(comm_data[3:], columns=comm_data[2])
 
             if df_comm.empty:
                 st.error("❌ No billing data found for this period.")
@@ -1898,7 +1898,7 @@ with tab1:
             contacts_data = ws_contacts.get_all_values()
 
             contact_lookup = {}
-            for row in contacts_data[32:]:
+            for row in contacts_data[1:]:
                 if len(row) >= 11:
                     client_name = row[0]
                     contact_lookup[client_name] = {
