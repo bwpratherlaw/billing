@@ -74,6 +74,11 @@ def get_credentials_file():
                     try:
                         # Convert secrets to dict, preserving lists
                         auth_secrets = st.secrets["authorized_user"]
+
+                        # Debug: Show what keys are available
+                        available_keys = list(auth_secrets.keys())
+                        st.write(f"DEBUG: Available keys in authorized_user: {available_keys}")
+
                         auth_dict = {
                             "refresh_token": str(auth_secrets["refresh_token"]),
                             "token_uri": str(auth_secrets["token_uri"]),
@@ -103,8 +108,13 @@ def get_credentials_file():
 
                         with open(authorized_user_path, "w") as f:
                             json.dump(auth_dict, f)
+
+                        # Debug: Show what was written
+                        st.write(f"DEBUG: Created authorized_user.json with keys: {list(auth_dict.keys())}")
+
                     except KeyError as e:
                         st.error(f"❌ Missing required field in authorized_user secrets: {str(e)}")
+                        st.write(f"DEBUG: Available secrets sections: {list(st.secrets.keys())}")
                         st.stop()
                 else:
                     # If no authorized_user in secrets, create empty file
