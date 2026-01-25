@@ -640,7 +640,8 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
             comm_amount += float(comm.get('BilledAmount', 0) or 0)
         except: pass
 
-    client_items = invoice_items.get(client_data, {})
+    # invoice_items parameter is already the client-specific items dict
+    client_items = invoice_items if invoice_items else {'labor': [], 'fees': [], 'adjustments': [], 'other': []}
 
     for item in client_items.get('labor', []):
         try:
@@ -1804,9 +1805,23 @@ with tab1:
 
     selected_client = None
     if invoice_mode == "Single Client":
-        # Get list of clients from session stats if available
-        if 'stats' in st.session_state and 'clients' in st.session_state.stats:
-            client_list = st.session_state.stats.get('client_list', [])
+        # Load client list from Contacts sheet
+        try:
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sh = gc.open_by_key(SPREADSHEET_ID)
+
+            ws_contacts = sh.worksheet("Contacts")
+            contacts_data = ws_contacts.get_all_values()
+
+            # Extract unique client names from Contacts sheet (column 0, excluding header)
+            client_set = set()
+            for row in contacts_data[1:]:  # Skip header row
+                if len(row) >= 7 and row[6].upper() == 'Y' and row[0]:  # Active contacts with ClientGroup
+                    client_set.add(row[0].strip())
+
+            client_list = sorted(list(client_set))
+
             if client_list:
                 selected_client = st.selectbox(
                     "Choose client:",
@@ -1814,9 +1829,10 @@ with tab1:
                     help="Select a single client to generate invoice for"
                 )
             else:
-                st.warning("⚠️ No clients found. Run 'Process Monthly Billing' first.")
-        else:
-            st.info("ℹ️ Run 'Process Monthly Billing' first to see client list")
+                st.warning("⚠️ No active clients found in Contacts sheet.")
+        except Exception as e:
+            st.error(f"❌ Error loading clients from Contacts sheet: {str(e)}")
+            st.info("ℹ️ Make sure the Contacts sheet exists and has active clients.")
 
     col1, col2, col3 = st.columns([1, 1, 1])
 
