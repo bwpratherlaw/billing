@@ -175,7 +175,8 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
         except:
             # Local development - use hardcoded credentials
             yahoo_email = "bwpratherlaw@yahoo.com"
-            yahoo_password = "smew xtzc fqcz jibb"
+            st.error("Yahoo app password is not set. Add it in Streamlit Secrets under [yahoo] app_password.")
+            st.stop()
 
         IMAP_SERVER = "imap.mail.yahoo.com"
         IMAP_PORT = 993
@@ -835,7 +836,8 @@ def send_invoice_email(client_email, client_name, pdf_buffer, filename, config, 
             yahoo_password = st.secrets["yahoo"]["app_password"]
         else:
             yahoo_email = "bwpratherlaw@yahoo.com"
-            yahoo_password = "smew xtzc fqcz jibb"
+            st.error("Yahoo app password is not set. Add it in Streamlit Secrets under [yahoo] app_password.")
+            st.stop()
 
         # Create message
         msg = MIMEMultipart()
@@ -1393,7 +1395,10 @@ with tab1:
             my_email = config.get('MyEmailAddress', 'bwpratherlaw@yahoo.com').lower().strip()
             email_mins_sent = int(config.get('EmailMinutesSent', 12))
             email_mins_received = int(config.get('EmailMinutesReceived', 6))
-            hourly_rate = float(config.get('HourlyRate', 500))
+            if not config.get('HourlyRate'):
+                st.error("HourlyRate is missing from Control_Panel. Nothing was processed.")
+                st.stop()
+            hourly_rate = float(config['HourlyRate'])
 
             # Get billing date range from Control_Panel
             invoice_start_date = config.get('InvoiceStartDate', '2025-01-01')
@@ -1544,9 +1549,9 @@ with tab1:
                                 import math
                                 billed_minutes = math.ceil(actual_minutes / call_increment) * call_increment + call_wrapup
                                 detail = "Network"
-                            else:  # Text
-                                actual_minutes = text_minutes
-                                billed_minutes = text_minutes
+                            else:  # Text - only outgoing texts are billed
+                                actual_minutes = text_minutes if str(direction).upper() == 'OUTGOING' else 0
+                                billed_minutes = actual_minutes
                                 detail = ""
 
                             # Match contact
