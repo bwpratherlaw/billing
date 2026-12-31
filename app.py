@@ -157,12 +157,75 @@ def get_email_body(msg):
             pass
     return body[:500] if body else ""
 
+def email_dedupe_key(date_time, subject):
+    """Same key for a new email and for the row already on the sheet"""
+    text = str(date_time).strip()
+    try:
+        text = pd.to_datetime(text).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return f"{text}|{str(subject).strip()}"
+
+def sheet_safe(value):
+    """Stop text such as '=Bekki' from being read as a formula by Google Sheets"""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "'")):
+        return "'" + value
+    return value
+
+def build_email_record(msg, direction, yahoo_email):
+    """Turn one downloaded message into an Email_Raw row"""
+    email_date = email_time = email_datetime = ""
+    try:
+        sent_at = email.utils.parsedate_to_datetime(msg.get("Date", ""))
+        email_date = sent_at.strftime("%Y-%m-%d")
+        email_time = sent_at.strftime("%H:%M:%S")
+        email_datetime = sent_at.strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError):
+        pass
+
+    if direction == "SENT":
+        from_name, from_address = "Bekki W. Prather", yahoo_email
+    else:
+        from_name, from_address = email.utils.parseaddr(str(msg.get("From", "")))
+    to_name, to_address = email.utils.parseaddr(str(msg.get("To", "")))
+    subject = decode_email_header(msg.get("Subject", ""))
+    body = get_email_body(msg)
+
+    return {
+        'EmailDate': email_date,
+        'EmailTime': email_time,
+        'EmailDateTime': email_datetime,
+        'Direction': direction,
+        'From: (Name)': from_name,
+        'From: (Address)': from_address,
+        'To: (Name)': to_name,
+        'To: (Address)': to_address,
+        'Subject': subject,
+        'BodySnippet': body,
+        'BodyLength': len(body),
+        'WordCount': len(body.split()),
+        'EmailSummary': f"{from_name or from_address} -> {to_name or to_address}: {subject}"
+    }
+
+def append_with_retry(worksheet, rows, attempts=5):
+    """Save rows, waiting and retrying if Google Sheets is busy"""
+    for attempt in range(1, attempts + 1):
+        try:
+            worksheet.append_rows(rows, value_input_option='USER_ENTERED')
+            return
+        except gspread.exceptions.APIError as error:
+            # Only retry "too many requests": other errors could have saved the rows already
+            if getattr(error.response, "status_code", None) != 429 or attempt == attempts:
+                raise
+            time.sleep(20 * attempt)
+
 def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
     """
     Extract emails from Yahoo Mail between start_date and end_date
     Returns: (new_emails_list, error_message, debug_info)
     """
     debug_info = {}
+    new_emails = []
     try:
         # Yahoo credentials - handle both local and cloud
         try:
@@ -199,211 +262,134 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
             df = pd.DataFrame(email_data[3:], columns=email_data[2])
             for _, row in df.iterrows():
                 # Create unique key from datetime + subject
-                key = f"{row.get('EmailDateTime', '')}|{row.get('Subject', '')}"
+                key = email_dedupe_key(row.get('EmailDateTime', ''), row.get('Subject', ''))
                 existing_emails.add(key)
 
-        extraction_start_date = datetime.combine(start_date, datetime.min.time())
-        extraction_end_date = datetime.combine(end_date, datetime.min.time())
+        debug_info.update({
+            'start_date': start_date.strftime("%Y-%m-%d"),
+            'end_date': end_date.strftime("%Y-%m-%d"),
+            'failed': [], 'days_saved': 0, 'last_saved_day': '',
+            'received': 0, 'sent': 0, 'duplicates': 0,
+        })
+        total_days = (end_date - start_date).days + 1
+        if total_days < 1:
+            return [], "The start date is after the end date.", debug_info
+        debug_info['total_days'] = total_days
 
-        # Connect to Yahoo Mail
+        def connect():
+            connection = imaplib.IMAP4_SSL(IMAP_SERVER, IMAP_PORT, timeout=60)
+            connection.login(yahoo_email, yahoo_password)
+            return connection
+
+        def disconnect(connection):
+            try:
+                connection.logout()
+            except Exception:
+                pass
+
         if progress_callback:
             progress_callback("Connecting to Yahoo Mail...")
+        mail = connect()
 
-        mail = imaplib.IMAP4_SSL(IMAP_SERVER, IMAP_PORT)
-        mail.login(yahoo_email, yahoo_password)
+        # One day at a time: fetch the day, save it, then move on
+        for offset in range(total_days):
+            day = start_date + timedelta(days=offset)
+            day_label = day.strftime("%m/%d/%Y")
+            criteria = f'(SINCE {day.strftime("%d-%b-%Y")} BEFORE {(day + timedelta(days=1)).strftime("%d-%b-%Y")})'
+            fetched = {}      # (folder, uid) -> record; kept across reconnects
+            bad = {}          # (folder, uid) -> reason
+            day_error = ""
+            drops = {}        # (folder, uid) -> times the connection broke on it
+            other_drops = 0   # breaks while connecting or searching
 
-        new_emails = []
+            if progress_callback:
+                progress_callback(f"Day {offset + 1} of {total_days}: {day_label} ({len(new_emails)} saved so far)",
+                                  int(10 + offset / total_days * 85))
 
-        # Search criteria
-        search_since = extraction_start_date.strftime("%d-%b-%Y")
-        search_before = (extraction_end_date + timedelta(days=1)).strftime("%d-%b-%Y")
-
-        # Store debug info
-        debug_info['search_since'] = search_since
-        debug_info['search_before'] = search_before
-        debug_info['start_date'] = extraction_start_date.strftime("%Y-%m-%d")
-        debug_info['end_date'] = extraction_end_date.strftime("%Y-%m-%d")
-
-        if progress_callback:
-            progress_callback(f"Searching emails from {search_since} to {search_before}...")
-
-        # Extract RECEIVED emails
-        if progress_callback:
-            progress_callback("Downloading received emails...", 15)
-
-        mail.select('"Inbox"')
-        status, messages = mail.search(None, f'(SINCE {search_since} BEFORE {search_before})')
-
-        received_ids = []
-        if status == "OK":
-            received_ids = messages[0].split()
-
-        # Get sent email count for total progress calculation
-        mail.select('"Sent"')
-        status, messages = mail.search(None, f'(SINCE {search_since} BEFORE {search_before})')
-        sent_ids = []
-        if status == "OK":
-            sent_ids = messages[0].split()
-
-        total_emails = len(received_ids) + len(sent_ids)
-        processed_count = 0
-
-        # Process received emails
-        mail.select('"Inbox"')
-        if received_ids:
-            for i, email_id in enumerate(received_ids, 1):
-                if i % 10 == 0 or i == len(received_ids):
-                    processed_count = i
-                    progress_percent = int(15 + (processed_count / total_emails * 70))
-                    if progress_callback:
-                        progress_callback(f"Received: {i}/{len(received_ids)} | Total: {processed_count}/{total_emails}", progress_percent)
-
+            retried_bad = 0
+            while True:
+                key = None
                 try:
-                    status, msg_data = mail.fetch(email_id, "(RFC822)")
-                    if status != "OK":
-                        continue
-
-                    msg = email.message_from_bytes(msg_data[0][1])
-
-                    # Extract details
-                    email_date_str = msg.get("Date", "")
-                    try:
-                        email_date_obj = email.utils.parsedate_to_datetime(email_date_str)
-                        email_date = email_date_obj.strftime("%Y-%m-%d")
-                        email_time = email_date_obj.strftime("%H:%M:%S")
-                        email_datetime = email_date_obj.strftime("%Y-%m-%d %H:%M:%S")
-                    except:
-                        email_date = ""
-                        email_time = ""
-                        email_datetime = ""
-
-                    from_header = msg.get("From", "")
-                    to_header = msg.get("To", "")
-                    subject = decode_email_header(msg.get("Subject", ""))
-
-                    from_name = ""
-                    from_address = ""
-                    if from_header:
-                        parsed = email.utils.parseaddr(from_header)
-                        from_name = parsed[0]
-                        from_address = parsed[1]
-
-                    to_name = ""
-                    to_address = ""
-                    if to_header:
-                        parsed = email.utils.parseaddr(to_header)
-                        to_name = parsed[0]
-                        to_address = parsed[1]
-
-                    body = get_email_body(msg)
-                    body_length = len(body)
-                    word_count = len(body.split())
-
-                    # Check for duplicates
-                    email_key = f"{email_datetime}|{subject}"
-                    if email_key not in existing_emails:
-                        new_emails.append({
-                            'EmailDate': email_date,
-                            'EmailTime': email_time,
-                            'EmailDateTime': email_datetime,
-                            'Direction': 'RECEIVED',
-                            'From: (Name)': from_name,
-                            'From: (Address)': from_address,
-                            'To: (Name)': to_name,
-                            'To: (Address)': to_address,
-                            'Subject': subject,
-                            'BodySnippet': body,
-                            'BodyLength': body_length,
-                            'WordCount': word_count,
-                            'EmailSummary': f"{from_name or from_address} -> {to_name or to_address}: {subject}"
-                        })
-                        existing_emails.add(email_key)  # Add to set to prevent duplicates within this extraction
-                except:
-                    continue
-
-        # Extract SENT emails
-        mail.select('"Sent"')
-        if sent_ids:
-            for i, email_id in enumerate(sent_ids, 1):
-                processed_count = len(received_ids) + i
-                progress_percent = int(15 + (processed_count / total_emails * 70))
-
-                if i % 10 == 0 or i == len(sent_ids):
-                    if progress_callback:
-                        progress_callback(f"Sent: {i}/{len(sent_ids)} | Total: {processed_count}/{total_emails}", progress_percent)
-
-                    try:
-                        status, msg_data = mail.fetch(email_id, "(RFC822)")
+                    if mail is None:
+                        mail = connect()
+                    for folder, direction in (('"Inbox"', 'RECEIVED'), ('"Sent"', 'SENT')):
+                        status, _ = mail.select(folder, readonly=True)
                         if status != "OK":
-                            continue
-
-                        msg = email.message_from_bytes(msg_data[0][1])
-
-                        email_date_str = msg.get("Date", "")
-                        try:
-                            email_date_obj = email.utils.parsedate_to_datetime(email_date_str)
-                            email_date = email_date_obj.strftime("%Y-%m-%d")
-                            email_time = email_date_obj.strftime("%H:%M:%S")
-                            email_datetime = email_date_obj.strftime("%Y-%m-%d %H:%M:%S")
-                        except:
-                            email_date = ""
-                            email_time = ""
-                            email_datetime = ""
-
-                        from_name = "Bekki W. Prather"
-                        from_address = yahoo_email
-
-                        to_header = msg.get("To", "")
-                        subject = decode_email_header(msg.get("Subject", ""))
-
-                        to_name = ""
-                        to_address = ""
-                        if to_header:
-                            parsed = email.utils.parseaddr(to_header)
-                            to_name = parsed[0]
-                            to_address = parsed[1]
-
-                        body = get_email_body(msg)
-                        body_length = len(body)
-                        word_count = len(body.split())
-
-                        # Check for duplicates
-                        email_key = f"{email_datetime}|{subject}"
-                        if email_key not in existing_emails:
-                            new_emails.append({
-                                'EmailDate': email_date,
-                                'EmailTime': email_time,
-                                'EmailDateTime': email_datetime,
-                                'Direction': 'SENT',
-                                'From: (Name)': from_name,
-                                'From: (Address)': from_address,
-                                'To: (Name)': to_name,
-                                'To: (Address)': to_address,
-                                'Subject': subject,
-                                'BodySnippet': body,
-                                'BodyLength': body_length,
-                                'WordCount': word_count,
-                                'EmailSummary': f"{from_name} -> {to_name or to_address}: {subject}"
-                            })
-                            existing_emails.add(email_key)  # Add to set to prevent duplicates within this extraction
-                    except:
+                            raise imaplib.IMAP4.abort(f"could not open {folder}")
+                        status, found = mail.uid('search', None, criteria)
+                        if status != "OK":
+                            raise imaplib.IMAP4.abort(f"could not search {folder}")
+                        for uid in (found[0] or b"").split():
+                            key = (direction, uid)
+                            if key in fetched or drops.get(key, 0) >= 3:
+                                continue
+                            status, msg_data = mail.uid('fetch', uid, "(RFC822)")
+                            try:
+                                if status != "OK":
+                                    raise ValueError("Yahoo refused the download")
+                                msg = email.message_from_bytes(msg_data[0][1])
+                                fetched[key] = build_email_record(msg, direction, yahoo_email)
+                                bad.pop(key, None)
+                            except Exception as error:
+                                if isinstance(error, (imaplib.IMAP4.abort, OSError, EOFError)):
+                                    raise
+                                bad[key] = str(error) or type(error).__name__
+                            key = None
+                    if bad and retried_bad < 2:
+                        retried_bad += 1
                         continue
+                    day_error = ""
+                    break
+                except (imaplib.IMAP4.error, OSError, EOFError) as error:
+                    reason = str(error) or type(error).__name__
+                    disconnect(mail)
+                    mail = None
+                    if key is None:
+                        other_drops += 1
+                        if other_drops >= 3:
+                            day_error = reason
+                            break
+                        time.sleep(2 * other_drops)
+                    else:
+                        # One email keeps breaking the connection: after 3 tries, report it and go on
+                        drops[key] = drops.get(key, 0) + 1
+                        if drops[key] >= 3:
+                            bad[key] = reason
+                        time.sleep(2 * drops[key])
 
-        mail.logout()
+            day_records = []
+            day_keys = set()
+            for record in fetched.values():
+                key = email_dedupe_key(record['EmailDateTime'], record['Subject'])
+                if key in existing_emails or key in day_keys:
+                    debug_info['duplicates'] += 1
+                    continue
+                day_keys.add(key)
+                day_records.append(record)
 
-        # Upload to Email_Raw
-        if new_emails and progress_callback:
-            progress_callback("Uploading to Google Sheets...", 90)
+            if day_records:
+                rows = [[sheet_safe(value) for value in record.values()] for record in day_records]
+                append_with_retry(ws_email_raw, rows)
+                existing_emails.update(day_keys)
+                new_emails.extend(day_records)
+                debug_info['received'] += sum(r['Direction'] == 'RECEIVED' for r in day_records)
+                debug_info['sent'] += sum(r['Direction'] == 'SENT' for r in day_records)
 
-        if new_emails:
-            df_new = pd.DataFrame(new_emails)
-            upload_data = df_new.fillna('').values.tolist()
-            ws_email_raw.append_rows(upload_data, value_input_option='USER_ENTERED')
+            if day_error:
+                debug_info['failed'].append(f"{day_label}: day is incomplete ({day_error})")
+            else:
+                debug_info['days_saved'] += 1
+                debug_info['last_saved_day'] = day_label
+            for (direction, uid), reason in bad.items():
+                debug_info['failed'].append(f"{day_label}: one {direction} email not downloaded ({reason})")
+
+        if mail is not None:
+            disconnect(mail)
 
         return new_emails, None, debug_info
 
     except Exception as e:
-        return [], str(e), debug_info
+        return new_emails, str(e), debug_info
 
 def get_drive_service():
     """Get Google Drive service using same credentials as Sheets"""
@@ -1070,16 +1056,25 @@ with tab1:
 
         new_emails, error, debug_info = extract_emails_from_yahoo(extraction_start_date, extraction_end_date, update_progress)
 
-        if error:
-            progress_bar.empty()
-            status_placeholder.empty()
-            st.error(f"❌ Error during extraction: {error}")
-        else:
-            progress_bar.progress(100)
-            status_placeholder.empty()
-            progress_bar.empty()
+        progress_bar.empty()
+        status_placeholder.empty()
+        failed = debug_info.get('failed', [])
 
-            st.success(f"✅ Email extraction complete!")
+        if error:
+            saved_to = debug_info.get('last_saved_day') or "none"
+            st.error(f"❌ Error during extraction: {error}")
+            st.warning(f"{len(new_emails)} emails were saved before the error. Last complete day: {saved_to}. "
+                       "Run the same dates again; saved emails are skipped.")
+        else:
+            if failed:
+                st.warning(f"⚠️ Extraction finished, but {len(failed)} item(s) are missing. "
+                           "Run the same dates again before billing.")
+                for item in failed:
+                    st.write(f"- {item}")
+            else:
+                st.success(f"✅ Email extraction complete! All {debug_info.get('total_days', 0)} days were checked.")
+            st.write(f"Added: {debug_info.get('received', 0)} received, {debug_info.get('sent', 0)} sent. "
+                     f"Already on the sheet: {debug_info.get('duplicates', 0)}.")
 
             col1, col2, col3 = st.columns(3)
             with col1:
@@ -1087,7 +1082,7 @@ with tab1:
             with col2:
                 st.metric("Date Range", f"{extraction_start_date.strftime('%m/%d/%Y')} - {extraction_end_date.strftime('%m/%d/%Y')}")
             with col3:
-                st.metric("Status", "Ready to Process")
+                st.metric("Status", "Incomplete" if failed else "Ready to Process")
 
             # Link to view Email_Raw sheet
             email_raw_url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit#gid=0"
@@ -1097,7 +1092,7 @@ with tab1:
             with st.expander("🔍 Debug Info - Search Details"):
                 st.write(f"**Search start date:** {debug_info.get('start_date', 'Unknown')}")
                 st.write(f"**Search end date:** {debug_info.get('end_date', 'Unknown')}")
-                st.write(f"**IMAP search:** SINCE {debug_info.get('search_since', 'Unknown')} BEFORE {debug_info.get('search_before', 'Unknown')}")
+                st.write("**Method:** one day at a time, saved after each day")
                 st.write(f"**Duplicate detection:** Enabled (prevents duplicate emails from being added)")
 
             if len(new_emails) > 0:
@@ -2746,7 +2741,7 @@ with tab3:
 
     ### Version Information
 
-    - **Version**: 2.0 (Rebuilt System)
+    - **Version**: 2.0.2 (Rebuilt System)
     - **Last Updated**: January 2026
     - **Status**: Production Ready
 
