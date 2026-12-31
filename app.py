@@ -167,8 +167,8 @@ def email_dedupe_key(date_time, subject):
     return f"{text}|{str(subject).strip()}"
 
 def sheet_safe(value):
-    """Stop text such as '=Bekki' from being read as a formula by Google Sheets"""
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "'")):
+    """Keep email text exactly as written (no formulas, dates or numbers made from it)"""
+    if isinstance(value, str) and value:
         return "'" + value
     return value
 
@@ -219,7 +219,7 @@ def append_with_retry(worksheet, rows, attempts=5):
                 raise
             time.sleep(20 * attempt)
 
-def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
+def extract_emails_from_yahoo(start_date, end_date, progress_callback=None, time_budget=None):
     """
     Extract emails from Yahoo Mail between start_date and end_date
     Returns: (new_emails_list, error_message, debug_info)
@@ -292,8 +292,12 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
         mail = connect()
 
         # One day at a time: fetch the day, save it, then move on
+        started = time.time()
         for offset in range(total_days):
             day = start_date + timedelta(days=offset)
+            if time_budget and offset and time.time() - started > time_budget:
+                debug_info['next_day'] = day.strftime("%Y-%m-%d")
+                break
             day_label = day.strftime("%m/%d/%Y")
             criteria = f'(SINCE {day.strftime("%d-%b-%Y")} BEFORE {(day + timedelta(days=1)).strftime("%d-%b-%Y")})'
             fetched = {}      # (folder, uid) -> record; kept across reconnects
@@ -303,8 +307,7 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
             other_drops = 0   # breaks while connecting or searching
 
             if progress_callback:
-                progress_callback(f"Day {offset + 1} of {total_days}: {day_label} ({len(new_emails)} saved so far)",
-                                  int(10 + offset / total_days * 85))
+                progress_callback(f"Fetching {day_label}...")
 
             retried_bad = 0
             while True:
@@ -368,7 +371,8 @@ def extract_emails_from_yahoo(start_date, end_date, progress_callback=None):
                 day_records.append(record)
 
             if day_records:
-                rows = [[sheet_safe(value) for value in record.values()] for record in day_records]
+                rows = [[value if column in ('EmailDate', 'EmailTime', 'EmailDateTime') else sheet_safe(value)
+                         for column, value in record.items()] for record in day_records]
                 append_with_retry(ws_email_raw, rows)
                 existing_emails.update(day_keys)
                 new_emails.extend(day_records)
@@ -866,6 +870,98 @@ BWPrather Law
     except Exception as e:
         return False, str(e)
 
+def clear_extraction_job():
+    for name in ('ex_start', 'ex_next', 'ex_end', 'ex_try', 'ex_missed'):
+        if name in st.query_params:
+            del st.query_params[name]
+
+def extraction_panel(start_date, end_date, extract_button_column):
+    """
+    Run a long extraction as a chain of short steps.
+    Where it is up to lives in the page address, so a reload or restart carries on.
+    """
+    def read_date(name):
+        try:
+            return datetime.strptime(st.query_params.get(name, ""), "%Y-%m-%d").date()
+        except ValueError:
+            return None
+
+    with extract_button_column:
+        st.write("")  # Spacer
+        st.write("")  # Spacer
+        running = read_date('ex_next') is not None
+        if st.button("📧 Extract Emails", type="secondary", use_container_width=True,
+                     disabled=running, help="Download emails from Yahoo Mail"):
+            if start_date > end_date:
+                st.error("The start date is after the end date.")
+            else:
+                st.session_state.pop('ex_result', None)
+                st.session_state.ex_added = 0
+                clear_extraction_job()
+                st.query_params.update({'ex_start': str(start_date), 'ex_next': str(start_date),
+                                        'ex_end': str(end_date), 'ex_try': '0'})
+                st.rerun()
+
+    first, next_day, last = read_date('ex_start'), read_date('ex_next'), read_date('ex_end')
+    if not (first and next_day and last):
+        result = st.session_state.get('ex_result')
+        if result:
+            if result['missed']:
+                st.warning(f"⚠️ Finished {result['range']}, but some email is missing for: "
+                           f"{', '.join(result['missed'])}. Run those dates again before billing.")
+            else:
+                st.success(f"✅ Finished {result['range']}. Every day was checked.")
+            st.write(f"{result['added']} emails added since this page was opened. "
+                     "Emails already on the sheet were skipped.")
+        return
+
+    span = f"{first.strftime('%m/%d/%Y')} - {last.strftime('%m/%d/%Y')}"
+    missed = [d for d in st.query_params.get('ex_missed', '').split(',') if d]
+    total = (last - first).days + 1
+    done = (next_day - first).days
+    st.info(f"Extracting {span}. {done} of {total} days finished; now at {next_day.strftime('%m/%d/%Y')}. "
+            "It continues by itself. If the page stops or is reloaded, it picks up from here.")
+    st.progress(min(done / total, 1.0))
+
+    if st.button("⏹ Stop extraction"):
+        clear_extraction_job()
+        st.rerun()
+
+    tries = int(st.query_params.get('ex_try', '0') or 0)
+    if tries >= 5:
+        st.error(f"❌ Stopped: the step starting {next_day.strftime('%m/%d/%Y')} failed 5 times. "
+                 f"{st.session_state.get('ex_error', '')}")
+        if st.button("▶ Try again from that day"):
+            st.query_params['ex_try'] = '0'
+            st.rerun()
+        return
+
+    st.query_params['ex_try'] = str(tries + 1)   # counted first, so a crash is counted too
+    status = st.empty()
+    new_emails, error, info = extract_emails_from_yahoo(
+        next_day, last, lambda message, percent=None: status.text(message), time_budget=60)
+    st.session_state.ex_added = st.session_state.get('ex_added', 0) + len(new_emails)
+
+    if error:
+        st.session_state.ex_error = str(error)
+        status.warning(f"Problem: {error}. Trying again in a moment...")
+        time.sleep(15)
+        st.rerun()
+
+    for item in info.get('failed', []):
+        day = item.split(':')[0]
+        if day not in missed:
+            missed.append(day)
+    if missed:
+        st.query_params['ex_missed'] = ','.join(missed)
+
+    if info.get('next_day'):
+        st.query_params.update({'ex_next': info['next_day'], 'ex_try': '0'})
+    else:
+        st.session_state.ex_result = {'range': span, 'missed': missed, 'added': st.session_state.ex_added}
+        clear_extraction_job()
+    st.rerun()
+
 def archive_billing_sheet(drive_service, archive_name):
     """Create a copy of the billing spreadsheet and save to archive folder"""
     try:
@@ -1032,73 +1128,7 @@ with tab1:
             help="Last day to extract emails from"
         )
 
-    with col3:
-        st.write("")  # Spacer
-        st.write("")  # Spacer
-        extract_button = st.button(
-            "📧 Extract Emails",
-            type="secondary",
-            use_container_width=True,
-            help="Download emails from Yahoo Mail"
-        )
-
-    if extract_button:
-        status_placeholder = st.empty()
-        progress_bar = st.progress(0)
-
-        def update_progress(message, percent=None):
-            status_placeholder.text(message)
-            if percent is not None:
-                progress_bar.progress(percent)
-
-        status_placeholder.text("🔐 Starting email extraction...")
-        progress_bar.progress(10)
-
-        new_emails, error, debug_info = extract_emails_from_yahoo(extraction_start_date, extraction_end_date, update_progress)
-
-        progress_bar.empty()
-        status_placeholder.empty()
-        failed = debug_info.get('failed', [])
-
-        if error:
-            saved_to = debug_info.get('last_saved_day') or "none"
-            st.error(f"❌ Error during extraction: {error}")
-            st.warning(f"{len(new_emails)} emails were saved before the error. Last complete day: {saved_to}. "
-                       "Run the same dates again; saved emails are skipped.")
-        else:
-            if failed:
-                st.warning(f"⚠️ Extraction finished, but {len(failed)} item(s) are missing. "
-                           "Run the same dates again before billing.")
-                for item in failed:
-                    st.write(f"- {item}")
-            else:
-                st.success(f"✅ Email extraction complete! All {debug_info.get('total_days', 0)} days were checked.")
-            st.write(f"Added: {debug_info.get('received', 0)} received, {debug_info.get('sent', 0)} sent. "
-                     f"Already on the sheet: {debug_info.get('duplicates', 0)}.")
-
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                st.metric("New Emails", len(new_emails))
-            with col2:
-                st.metric("Date Range", f"{extraction_start_date.strftime('%m/%d/%Y')} - {extraction_end_date.strftime('%m/%d/%Y')}")
-            with col3:
-                st.metric("Status", "Incomplete" if failed else "Ready to Process")
-
-            # Link to view Email_Raw sheet
-            email_raw_url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit#gid=0"
-            st.markdown(f"📊 [View Email_Raw Sheet]({email_raw_url}) - Check the extracted emails")
-
-            # Debug info
-            with st.expander("🔍 Debug Info - Search Details"):
-                st.write(f"**Search start date:** {debug_info.get('start_date', 'Unknown')}")
-                st.write(f"**Search end date:** {debug_info.get('end_date', 'Unknown')}")
-                st.write("**Method:** one day at a time, saved after each day")
-                st.write(f"**Duplicate detection:** Enabled (prevents duplicate emails from being added)")
-
-            if len(new_emails) > 0:
-                st.info(f"📧 {len(new_emails)} new emails added to Email_Raw sheet. Proceed to Step 2 to upload AT&T Bill (optional), or Step 3 to process billing.")
-            else:
-                st.info("ℹ️ No new emails found for this period. You may have already extracted them. Proceed to Step 2 or Step 3.")
+    extraction_panel(extraction_start_date, extraction_end_date, col3)
 
     st.markdown("---")
 
@@ -2741,7 +2771,7 @@ with tab3:
 
     ### Version Information
 
-    - **Version**: 2.0.2 (Rebuilt System)
+    - **Version**: 2.0.3 (Rebuilt System)
     - **Last Updated**: January 2026
     - **Status**: Production Ready
 

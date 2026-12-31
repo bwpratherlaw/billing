@@ -1,9 +1,15 @@
 # Changelog
 
+## 2.0.3 - 12/31/2026 (bekki)
+- A long date range now runs as a chain of about one-minute steps and continues by itself.
+- Progress is kept in the page address, so a reload or app restart resumes where it was. Stop button added.
+- Why: long runs stopped twice with no error (09/29 and 11/18).
+
 ## 2.0.2 - 12/31/2026 (bekki)
 - Email extraction works one day at a time and saves each day before the next (fixes EOF failures on long ranges).
 - Reconnects and retries when Yahoo drops the connection; lists any day or email it could not fetch instead of skipping silently.
-- Subjects or names starting with = + - @ are stored as text, not formulas.
+- Subjects, names and message text are stored as text, so Sheets cannot turn them into formulas, dates or numbers.
+- Re-running a date range skips emails already saved, including rows whose time Sheets shows as 9:05:00.
 - Why: a long extraction failed with EOF and saved nothing.
 
 ## 2.0.1 - 12/29/2026 (bekki)
