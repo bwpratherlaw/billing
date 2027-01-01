@@ -12,6 +12,8 @@ import time
 import json
 import os
 import imaplib
+import re
+import streamlit.components.v1 as components
 from xml.sax.saxutils import escape as xml_escape
 import email
 from email.header import decode_header
@@ -969,6 +971,57 @@ def save_date(name, value, pattern):
     except Exception as error:
         st.error(f"❌ {name} was NOT saved to the sheet: {error}")
 
+def new_imessage_rows(found, existing):
+    """Phone_Raw rows for messages not already on the sheet"""
+    def key(stamp, direction, number):
+        parsed = pd.to_datetime(stamp, errors='coerce')
+        return (str(parsed), direction, phone_key(number))
+
+    have = {}
+    for row in existing:
+        if len(row) > 4 and row[2] == 'Text':
+            k = key(row[0], row[3], row[4])
+            have[k] = have.get(k, 0) + 1
+    added = []
+    for stamp, direction, number in found:
+        k = key(stamp, direction, number)
+        if have.get(k, 0) > 0:   # two messages in the same second are both kept
+            have[k] -= 1
+            continue
+        added.append([stamp, stamp[:7], 'Text', direction, number, number, 0])
+    return added
+
+def imessage_panel(start_date, end_date):
+    st.markdown("**💬 iMessages from the iPhone (not on the AT&T bill)**")
+    with st.expander("How to get the message file"):
+        st.markdown("""
+1. On the Windows PC, install **Apple Devices** from the Microsoft Store.
+2. Plug in the iPhone, unlock it, tap **Trust**.
+3. In Apple Devices, leave **Encrypt local backup** unticked and click **Back Up Now**.
+4. Below, click **Choose File**, paste `%USERPROFILE%\\Apple\\MobileSync\\Backup` into the address bar,
+   open the newest folder, then the folder **3d**, and pick the file starting **3d0d7e5f**.
+""")
+    reader = components.declare_component(
+        "imessage_reader", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "imessage_component"))
+    result = reader(start=str(start_date), end=str(end_date), key="imessage_reader", default=None)
+    if not result:
+        return
+    found = result['rows']
+    sent = sum(row[1] == 'OUTGOING' for row in found)
+    st.write(f"**{len(found)}** iMessages: {sent} sent, {len(found) - sent} received. "
+             f"Not included: {result['skipped']['group']} in group chats, {result['skipped']['nophone']} without a phone number.")
+    if found and st.button("➕ Add these iMessages to Phone_Raw"):
+        try:
+            creds_file, auth_file = get_credentials_file()
+            gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+            sheet = gc.open_by_key(SPREADSHEET_ID).worksheet("Phone_Raw")
+            rows = new_imessage_rows(found, sheet.get_all_values()[3:])
+            if rows:
+                append_with_retry(sheet, rows)
+            st.success(f"✅ Added {len(rows)} iMessages ({len(found) - len(rows)} were already there). Now run Step 4.")
+        except Exception as error:
+            st.error(f"❌ Not added: {error}")
+
 def clear_extraction_job():
     for name in ('ex_start', 'ex_next', 'ex_end', 'ex_try', 'ex_missed'):
         if name in st.query_params:
@@ -1144,27 +1197,17 @@ if 'stats' not in st.session_state:
 with st.sidebar:
     st.header("📋 Quick Guide")
     st.markdown("""
-    **Monthly Workflow:**
+**Monthly Workflow:**
+1. Set dates, **Extract Emails**
+2. Upload **AT&T bills**, add **iMessages**
+3. Check Google Sheets
+4. **Process Monthly Billing**
+5. **Generate Invoices**
 
-    1. **Upload AT&T Bill** (optional)
-    2. **Click Process Billing**
-    3. **Review Statistics**
-    4. **Open Google Sheets**
-    5. **Follow Instructions in Sheets**
-
-    **Time Required:** ~15 minutes
-
-    ---
-
-    **Support:**
-    - Check instructions in Google Sheets
-    - Each sheet has step-by-step guide
-    - Contact support if needed
-    """)
-
+Full steps are on the **Instructions** tab.
+""")
     st.markdown("---")
 
-    # PDF User Guide Download
     st.subheader("📄 User Guide")
 
     # Check if PDF exists
@@ -1393,6 +1436,10 @@ with tab1:
     st.markdown("---")
 
     # Step 3: Check Billing Data
+    imessage_panel(extraction_start_date, extraction_end_date)
+
+    st.markdown("---")
+
     st.subheader("Step 3: Check Billing Data in Google Sheets")
 
     st.markdown("""
@@ -2724,100 +2771,20 @@ with tab1:
                 st.code(traceback.format_exc())
 
 with tab2:
-    st.header("📖 Complete Instructions")
-
-    st.markdown("""
-    ## Monthly Billing Workflow
-
-    ### Overview
-    This system processes your emails, calls, and texts into billable items automatically.
-    **Time required: ~20 minutes per month**
-
-    ---
-
-    ### Step-by-Step Process
-
-    #### 0️⃣ Extract New Emails (FIRST - 5 min) ⭐
-
-    **Do this at the end of each month BEFORE processing billing!**
-
-    - Close this web app
-    - Run `Extract New Emails.bat` (in Bekki folder or on desktop)
-    - Enter Yahoo credentials when prompted:
-      - Email: bwpratherlaw@yahoo.com
-      - App Password: (already configured)
-    - Wait for extraction (~5 min)
-    - Script will:
-      - Download all NEW emails since last extraction
-      - Download BOTH sent AND received emails
-      - Add them to Email_Raw sheet automatically
-      - Avoid duplicates
-
-    **When extraction is complete, come back here and continue to Step 1.**
-
-    ---
-
-    #### 1️⃣ Process Billing (This Website - 5 min)
-
-    - Click "Process Monthly Billing" button
-    - Wait for processing to complete (~2-3 minutes)
-    - Review statistics shown on screen
-
-    #### 2️⃣ Review Unmatched Contacts (Google Sheets - 5 min)
-
-    - Open Google Sheets (click the link provided)
-    - Go to **ReviewQueue_Emails** sheet
-    - Read instructions at top of sheet
-    - For each contact:
-      - Decide if they're important (client, opposing counsel, court)
-      - If important, add them to **Contacts** sheet
-    - Re-run this web app if you added new contacts
-
-    #### 3️⃣ Add Fees & Adjustments (Google Sheets - 3 min)
-
-    - Go to **Invoice_Items** sheet
-    - Read instructions at top of sheet
-    - Add any fees (court fees, process server, etc.)
-    - Add any adjustments (discounts, credits)
-    - Labor items can be added manually or left for future automation
-
-    #### 4️⃣ Generate Invoice (Google Sheets - 2 min)
-
-    - Go to **Mock_Invoice** sheet
-    - Review invoice format
-    - Export to PDF
-    - Send to client
-
-    ---
-
-    ### Configuration
-
-    You can adjust billing rates and settings in the **Control_Panel** sheet:
-
-    - Email billing minutes (sent/received)
-    - Hourly rate
-    - Call billing increments
-    - Other settings
-
-    ---
-
-    ### Billing History
-
-    All billing data is preserved in **Comm_Fact** sheet:
-
-    - Filter by date range to see specific months
-    - Filter by client to see client-specific billing
-    - All data is archived and never deleted
-    - Perfect for year-end tax preparation
-
-    ---
-
-    ### Support
-
-    - Each Google Sheet has instructions at the top
-    - Follow step-by-step guides in each sheet
-    - Contact support if you encounter issues
-    """)
+    st.header("📖 Instructions")
+    base = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(base, "USER_GUIDE.md"), encoding="utf-8") as guide_file:
+            guide = guide_file.read()
+        # text is shown as written; each picture line becomes an image
+        for part in re.split(r"(!\[[^\]]*\]\([^)]+\))", guide):
+            picture = re.match(r"!\[[^\]]*\]\(([^)]+)\)", part)
+            if picture:
+                st.image(os.path.join(base, "guide_images", picture.group(1)))
+            elif part.strip():
+                st.markdown(part)
+    except OSError as error:
+        st.warning(f"The instructions could not be loaded: {error}")
 
 with tab3:
     st.header("ℹ️ About This System")
@@ -2883,7 +2850,7 @@ with tab3:
 
     ### Version Information
 
-    - **Version**: 2.0.5 (Rebuilt System)
+    - **Version**: 2.0.6 (Rebuilt System)
     - **Last Updated**: January 2026
     - **Status**: Production Ready
 

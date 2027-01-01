@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.6 - 12/31/2026 (bekki)
+- Step 2 can add iMessages from an iPhone backup message file. It is read in the browser; only date, time, direction and number reach the server. Re-adding skips ones already on the sheet.
+- Instructions tab and the downloadable User Guide rewritten (USER_GUIDE.md, guide_images, PDF).
+- Why: iMessages are not listed on AT&T bills, so client texts were not billed.
+
 ## 2.0.5 - 12/31/2026 (bekki)
 - Invoice: readable Type/Description/Contact/Hours columns; incoming and outgoing texts listed; "Additional Charges & Fees" always shown with a total.
 - Text numbers with a leading 1 now match Contacts (no text had matched a client).

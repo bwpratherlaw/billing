@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>body{font:15px sans-serif;margin:0;padding:4px;color:#222}#box{border:2px dashed #1f4788;border-radius:8px;padding:14px}#msg{margin-top:8px}</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+</head><body>
+<div id="box"><b>Choose the iPhone backup message file</b> (its name starts with 3d0d7e5f)<br><br>
+<input type="file" id="file"><div id="msg">The file is read here on your computer. Only date, time, sent/received and phone number are sent on.</div></div>
+<script>
+const send = (type, data) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, data), "*");
+const say = t => { document.getElementById("msg").textContent = t; send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 10}); };
+send("streamlit:componentReady", {apiVersion: 1});
+send("streamlit:setFrameHeight", {height: 170});
+let args = {};
+window.addEventListener("message", e => { if (e.data.type === "streamlit:render") args = e.data.args; });
+const SQL_TEXT = `
+SELECT CASE WHEN m.date > 100000000000 THEN m.date / 1000000000 ELSE m.date END, m.is_from_me, h.id,
+  (SELECT group_concat(h2.id, '|') FROM chat_message_join cm
+     JOIN chat_handle_join ch ON ch.chat_id = cm.chat_id JOIN handle h2 ON h2.ROWID = ch.handle_id
+    WHERE cm.message_id = m.ROWID)
+FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
+WHERE m.service = 'iMessage' AND COALESCE(m.associated_message_type,0) NOT BETWEEN 2000 AND 3999
+  AND COALESCE(m.item_type,0) = 0 ORDER BY m.date`;
+const two = n => String(n).padStart(2, "0");
+document.getElementById("file").addEventListener("change", async ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  say("Reading...");
+  try {
+    const SQL = await initSqlJs({locateFile: f => "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/" + f});
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes[18] === 2) { bytes[18] = 1; bytes[19] = 1; }   // backup copies are marked WAL
+    const db = new SQL.Database(bytes);
+    const result = db.exec(SQL_TEXT);
+    db.close();
+    const rows = [], skipped = {group: 0, nophone: 0};
+    for (const [seconds, fromMe, handle, members] of (result.length ? result[0].values : [])) {
+      const d = new Date((seconds + 978307200) * 1000);
+      const day = `${d.getFullYear()}-${two(d.getMonth()+1)}-${two(d.getDate())}`;
+      if (day < args.start || day > args.end) continue;
+      const people = [...new Set(members ? members.split("|") : (handle ? [handle] : []))];
+      if (people.length > 1) { skipped.group++; continue; }
+      const number = people[0] || "", digits = number.replace(/\D/g, "");
+      if (number.includes("@") || digits.length < 10) { skipped.nophone++; continue; }
+      rows.push([`${day} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`, fromMe ? "OUTGOING" : "INCOMING", digits]);
+    }
+    say(`${rows.length} iMessages found between ${args.start} and ${args.end}. Check the count below, then click Add.`);
+    send("streamlit:setComponentValue", {dataType: "json", value: {rows, skipped}});
+  } catch (error) {
+    say("That file could not be read. Check it is the 3d0d7e5f file from an UNENCRYPTED backup. (" + error.message + ")");
+  }
+});
+</script></body></html>
