@@ -21,6 +21,7 @@ Open https://bwpratherlaw-billing.streamlit.app/. If it says it is asleep, click
 iMessages (blue bubbles) are not on the AT&T bill. Do this every billing period.
 
 **On the Windows PC**
+
 1. One time only: install **Apple Devices** from the Microsoft Store.
 2. Plug the iPhone into the PC, unlock it and tap **Trust**.
 3. In Apple Devices, open the iPhone. Leave **Encrypt local backup** unticked, then click **Back Up Now**.
