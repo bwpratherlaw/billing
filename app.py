@@ -12,6 +12,7 @@ import time
 import json
 import os
 import imaplib
+from xml.sax.saxutils import escape as xml_escape
 import email
 from email.header import decode_header
 from reportlab.lib.pagesizes import letter
@@ -549,6 +550,43 @@ def truncate_email(email_str, max_chars=25):
     return email_str
 
 
+def phone_key(number):
+    """Digits only, without the leading country 1, so bills and Contacts match"""
+    digits = ''.join(ch for ch in str(number) if ch.isdigit())
+    return digits[1:] if len(digits) == 11 and digits.startswith('1') else digits
+
+def money(value):
+    try:
+        return float(str(value).replace('$', '').replace(',', '') or 0)
+    except ValueError:
+        return 0.0
+
+def month_day(value):
+    """Invoice date column: month/day only (the year is in the service period)"""
+    text = str(value).strip()
+    parsed = parse_sheet_date(text.split(' ')[0]) if text else None
+    return parsed.strftime('%m/%d') if parsed else text
+
+def describe_communication(comm):
+    """(type, description, contact) as shown on the invoice"""
+    medium = str(comm.get('Medium', '')).title()
+    incoming = str(comm.get('Direction', '')).upper() in ('RECEIVED', 'INCOMING')
+    key = str(comm.get('CounterpartyKey', ''))
+    name = str(comm.get('DisplayName', '') or '').strip()
+    number = format_phone_number(key) if key and '@' not in key else key
+    if not name or phone_key(name) == phone_key(key) and '@' not in key:
+        name = number
+    contact = name if name == number else f"{name}\n{number}"
+    kind = f"{medium} {'In' if incoming else 'Out'}"
+    if medium == 'Email':
+        summary = ' '.join(str(comm.get('Detail', '') or '').split())
+        subject = summary.split(' -> ', 1)[-1]
+        subject = subject.split(': ', 1)[1] if ': ' in subject else ''
+        return kind, subject or '(no subject)', contact
+    if medium == 'Call':
+        return kind, f"Telephone conference {'from' if incoming else 'to'} {name}", contact
+    return kind, f"Text message {'from' if incoming else 'to'} {name}", contact
+
 def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, client_info, invoice_items):
     """Generate professional law firm invoice - COMPLETELY FIXED"""
 
@@ -627,7 +665,7 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
 
     for comm in comm_data:
         try:
-            comm_hours += float(comm.get('BilledMinutes', 0) or 0) / 60
+            comm_hours += float(comm.get('BilledHours', 0) or 0)
             comm_amount += float(comm.get('BilledAmount', 0) or 0)
         except: pass
 
@@ -648,19 +686,17 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
         try: adjustments_amount += float(str(item.get('amount', '0')).replace('$', '').replace(',', ''))
         except: pass
 
-    for item in client_items.get('other', []):
-        try: other_amount += float(str(item.get('amount', '0')).replace('$', '').replace(',', ''))
-        except: pass
+    charges = client_items.get('fees', []) + client_items.get('other', [])
+    fees_amount = sum(money(item.get('amount', 0)) for item in charges)
 
     grand_total = comm_amount + labor_amount + fees_amount + adjustments_amount + other_amount
 
     # SUMMARY SECTION
     story.append(Paragraph("INVOICE SUMMARY", section_header_style))
     summary_data = []
-    if comm_amount > 0: summary_data.append([Paragraph("Communications (Calls, Emails, Texts)", normal_style), Paragraph(f"{comm_hours:.2f} hrs", normal_style), Paragraph(f"${comm_amount:,.2f}", normal_style)])
-    if labor_amount > 0: summary_data.append([Paragraph("Legal Services & Labor", normal_style), Paragraph(f"{labor_hours:.2f} hrs", normal_style), Paragraph(f"${labor_amount:,.2f}", normal_style)])
-    if fees_amount > 0: summary_data.append([Paragraph("Fees & Costs", normal_style), Paragraph("", normal_style), Paragraph(f"${fees_amount:,.2f}", normal_style)])
-    if other_amount > 0: summary_data.append([Paragraph("Other Charges", normal_style), Paragraph("", normal_style), Paragraph(f"${other_amount:,.2f}", normal_style)])
+    if comm_amount > 0: summary_data.append([Paragraph("Communications (Calls, Emails, Texts)", normal_style), Paragraph(f"{comm_hours:.1f} hrs", normal_style), Paragraph(f"${comm_amount:,.2f}", normal_style)])
+    if labor_amount > 0: summary_data.append([Paragraph("Legal Services & Labor", normal_style), Paragraph(f"{labor_hours:.1f} hrs", normal_style), Paragraph(f"${labor_amount:,.2f}", normal_style)])
+    summary_data.append([Paragraph("Additional Charges & Fees", normal_style), Paragraph("", normal_style), Paragraph(f"${fees_amount:,.2f}", normal_style)])
     if adjustments_amount != 0: summary_data.append([Paragraph("Adjustments & Credits", normal_style), Paragraph("", normal_style), Paragraph(f"${adjustments_amount:,.2f}", normal_style)])
     summary_data.append([Paragraph("<b>TOTAL AMOUNT DUE</b>", section_header_style), Paragraph("", normal_style), Paragraph(f"<b>${grand_total:,.2f}</b>", section_header_style)])
 
@@ -689,62 +725,79 @@ def generate_invoice_pdf(client_data, comm_data, config, letterhead_config, clie
                 hours = item.get('quantity', '0')
                 rate = float(str(item.get('rate', '0')).replace('$', '').replace(',', ''))
                 amount = float(str(item.get('amount', '0')).replace('$', '').replace(',', ''))
-                labor_rows.append([Paragraph(str(date_val), table_cell_style), Paragraph(desc, table_cell_style), Paragraph(str(hours), table_cell_style), Paragraph(f"${rate:,.2f}" if rate else '', table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
+                labor_rows.append([Paragraph(month_day(date_val), table_cell_style), Paragraph(desc, table_cell_style), Paragraph(str(hours), table_cell_style), Paragraph(f"${rate:,.2f}" if rate else '', table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
             except: pass
 
         labor_table = Table(labor_rows, colWidths=[0.8*inch, 3.5*inch, 0.7*inch, 0.7*inch, 0.8*inch], repeatRows=1)
         labor_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 3), ('BOTTOMPADDING', (0, 1), (-1, -1), 3), ('ALIGN', (2, 1), (4, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
         story.append(labor_table)
 
-    # FEES
-    if client_items.get('fees'):
+    # ADDITIONAL CHARGES & FEES (always shown)
+    grid = TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                       ('BACKGROUND', (0, -1), (-1, -1), LIGHT_GRAY), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                       ('ALIGN', (-1, 1), (-1, -1), 'RIGHT')])
+    head_style = ParagraphStyle('ColumnHead', parent=styles['Normal'], fontSize=8, fontName='Helvetica-Bold', textColor=colors.white)
+    cell_style = ParagraphStyle('Cell', parent=styles['Normal'], fontSize=8, leading=10, fontName='Helvetica')
+    right_style = ParagraphStyle('CellRight', parent=cell_style, alignment=2)
+    def text(value, style=cell_style):
+        return Paragraph(xml_escape(str(value)).replace('\n', '<br/>'), style)
+
+    story.append(Spacer(1, 0.15*inch))
+    story.append(Paragraph("<i>Additional Charges & Fees</i> (court appearances, court fees, costs)", normal_style))
+    story.append(Spacer(1, 0.05*inch))
+    fees_rows = [[text("Date", head_style), text("Description", head_style), text("Amount", head_style)]]
+    for item in sorted(charges, key=lambda x: str(x.get('date', ''))):
+        fees_rows.append([text(month_day(item.get('date', ''))), text(item.get('description', '')), text(f"${money(item.get('amount', 0)):,.2f}", right_style)])
+    if not charges:
+        fees_rows.append([text(""), text("No additional charges or fees"), text("$0.00", right_style)])
+    fees_rows.append([text(""), text("Total additional charges and fees"), text(f"${fees_amount:,.2f}", right_style)])
+    fees_table = Table(fees_rows, colWidths=[0.9*inch, 5.1*inch, 1.0*inch], repeatRows=1)
+    fees_table.setStyle(grid)
+    story.append(fees_table)
+
+    # COMMUNICATIONS: emails, calls and texts, each with a subtotal
+    subtotals = []
+    for medium, title in (('EMAIL', 'Emails'), ('CALL', 'Telephone Calls'), ('TEXT', 'Text Messages')):
+        items = sorted((c for c in comm_data if str(c.get('Medium', '')).upper() == medium),
+                       key=lambda x: x.get('DateTime', ''))
+        hours = sum(money(c.get('BilledHours', 0)) for c in items)
+        amount = sum(money(c.get('BilledAmount', 0)) for c in items)
+        subtotals.append((title, len(items), hours, amount))
+
         story.append(Spacer(1, 0.15*inch))
-        story.append(Paragraph("<i>Fees & Costs</i>", normal_style))
+        story.append(Paragraph(f"<i>{title}</i>", normal_style))
         story.append(Spacer(1, 0.05*inch))
+        rows = [[text(label, head_style) for label in ("Date", "Type", "Description", "Contact", "Hours", "Amount")]]
+        for comm in items:
+            kind, description, contact = describe_communication(comm)
+            rows.append([text(month_day(comm.get('DateTime', ''))), text(kind.split()[-1]), text(description), text(contact),
+                         text(f"{money(comm.get('BilledHours', 0)):.1f}", right_style),
+                         text(f"${money(comm.get('BilledAmount', 0)):,.2f}", right_style)])
+        if not items:
+            rows.append([text(""), text(""), text(f"No {title.lower()} in this period"), text(""),
+                         text("0.0", right_style), text("$0.00", right_style)])
+        rows.append([text(""), text(""), text(f"Subtotal {title.lower()} ({len(items)})"), text(""),
+                     text(f"{hours:.1f}", right_style), text(f"${amount:,.2f}", right_style)])
+        table = Table(rows, colWidths=[0.5*inch, 0.4*inch, 3.37*inch, 1.45*inch, 0.56*inch, 0.72*inch], repeatRows=1)
+        table.setStyle(grid)
+        story.append(table)
 
-        fees_headers = [Paragraph("<b>Description</b>", table_header_style), Paragraph("<b>Amount</b>", table_header_style)]
-        fees_rows = [fees_headers]
-
-        for item in client_items.get('fees', []):
-            try:
-                desc = item.get('description', '')
-                amount = float(str(item.get('amount', '0')).replace('$', '').replace(',', ''))
-                fees_rows.append([Paragraph(desc, table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
-            except: pass
-
-        fees_table = Table(fees_rows, colWidths=[5.5*inch, 1.0*inch], repeatRows=1)
-        fees_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 3), ('BOTTOMPADDING', (0, 1), (-1, -1), 3), ('ALIGN', (1, 1), (1, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
-        story.append(fees_table)
-
-    # COMMUNICATIONS (MIDDLE)
-    if comm_data:
-        sorted_comm_data = sorted(comm_data, key=lambda x: x.get('DateTime', ''))
-        story.append(Spacer(1, 0.15*inch))
-        story.append(Paragraph("<i>Communications (Calls, Emails, Texts)</i>", normal_style))
-        story.append(Spacer(1, 0.05*inch))
-
-        comm_headers = [Paragraph("<b>Date</b>", table_header_style), Paragraph("<b>TY</b>", table_header_style), Paragraph("<b>Description</b>", table_header_style), Paragraph("<b>Contact</b>", table_header_style), Paragraph("<b>M</b>", table_header_style), Paragraph("<b>Amount</b>", table_header_style)]
-        comm_rows = [comm_headers]
-
-        for comm in sorted_comm_data:
-            try:
-                date_str = comm.get('DateTime', '')[:10]
-                medium, direction = comm.get('Medium', '').upper(), comm.get('Direction', '').upper()
-                type_code = 'ER' if 'EMAIL' in medium and 'RECEIV' in direction else 'ES' if 'EMAIL' in medium else 'CI' if 'CALL' in medium and 'INCOM' in direction else 'CO' if 'CALL' in medium else 'TR' if 'TEXT' in medium and 'RECEIV' in direction else 'TS' if 'TEXT' in medium else medium[:2]
-                description = (comm.get('Detail', '') or '')[:80]
-                contact = comm.get('CounterpartyKey', '')
-                contact_display = truncate_email(contact, 20) if '@' in contact else format_phone_number(contact) if contact else ''
-                minutes = comm.get('BilledMinutes', '0')
-                amount = float(comm.get('BilledAmount', 0) or 0)
-
-                comm_rows.append([Paragraph(date_str, table_cell_style), Paragraph(type_code, table_cell_style), Paragraph(description, table_cell_style), Paragraph(contact_display, table_cell_style), Paragraph(str(minutes), table_cell_style), Paragraph(f"${amount:,.2f}", table_cell_style)])
-            except: pass
-
-        comm_table = Table(comm_rows, colWidths=[0.65*inch, 0.25*inch, 3.75*inch, 1.15*inch, 0.25*inch, 0.65*inch], repeatRows=1)
-        comm_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('ALIGN', (0, 0), (-1, 0), 'CENTER'), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 3), ('TOPPADDING', (0, 0), (-1, 0), 3), ('FONTSIZE', (0, 1), (-1, -1), 7), ('TOPPADDING', (0, 1), (-1, -1), 2), ('BOTTOMPADDING', (0, 1), (-1, -1), 2), ('LEFTPADDING', (0, 1), (-1, -1), 2), ('RIGHTPADDING', (0, 1), (-1, -1), 2), ('WORDWRAP', (0, 0), (-1, -1), 'CJK'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (1, 0), (1, -1), 'CENTER'), ('ALIGN', (3, 1), (3, -1), 'CENTER'), ('ALIGN', (4, 0), (4, -1), 'CENTER'), ('ALIGN', (5, 0), (5, -1), 'RIGHT'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT_GRAY]), ('GRID', (0, 0), (-1, -1), 0.5, colors.grey)]))
-        story.append(comm_table)
-        story.append(Spacer(1, 0.1*inch))
-        story.append(Paragraph("<b>Column Headers:</b> TY=Type (ER=Email Received, ES=Email Sent, CI=Call Incoming, CO=Call Outgoing, TR=Text Received, TS=Text Sent), M=Minutes", small_style))
+    # GRAND TOTAL
+    total_rows = [[text(label, head_style) for label in ("Totals", "Hours", "Amount")]]
+    for title, count, hours, amount in subtotals:
+        total_rows.append([text(f"{title} ({count})"), text(f"{hours:.1f}", right_style), text(f"${amount:,.2f}", right_style)])
+    if client_items.get('labor'):
+        total_rows.append([text("Legal services and labor"), text(f"{labor_hours:.1f}", right_style), text(f"${labor_amount:,.2f}", right_style)])
+    total_rows.append([text("Additional charges and fees"), text(""), text(f"${fees_amount:,.2f}", right_style)])
+    if adjustments_amount:
+        total_rows.append([text("Adjustments and credits"), text(""), text(f"${adjustments_amount:,.2f}", right_style)])
+    total_rows.append([text("GRAND TOTAL"), text(f"{comm_hours + labor_hours:.1f}", right_style), text(f"${grand_total:,.2f}", right_style)])
+    totals_table = Table(total_rows, colWidths=[5.28*inch, 0.72*inch, 1.0*inch])
+    totals_table.setStyle(grid)
+    story.append(Spacer(1, 0.2*inch))
+    story.append(KeepTogether(totals_table))
+    story.append(Spacer(1, 0.05*inch))
+    story.append(Paragraph("Hours are in tenths, rounded up to the next 6 minutes. Incoming texts are listed and not billed.", small_style))
 
     # ADJUSTMENTS
     if client_items.get('adjustments'):
@@ -869,6 +922,52 @@ BWPrather Law
         return True, None
     except Exception as e:
         return False, str(e)
+
+def to_tenths(minutes):
+    """Minutes as hours and tenths, rounding up to the next 6 minutes"""
+    return -(-int(round(float(minutes or 0))) // 6) / 10
+
+def open_control_panel():
+    creds_file, auth_file = get_credentials_file()
+    gc = gspread.oauth(credentials_filename=creds_file, authorized_user_filename=auth_file)
+    return gc.open_by_key(SPREADSHEET_ID).worksheet("Control_Panel")
+
+def parse_sheet_date(value):
+    for pattern in ('%Y-%m-%d', '%m/%d/%Y'):
+        try:
+            return datetime.strptime(str(value).strip(), pattern).date()
+        except ValueError:
+            pass
+    return None
+
+def saved_dates():
+    """Billing dates from Control_Panel, read once per visit"""
+    if 'sheet_dates' not in st.session_state:
+        try:
+            rows = open_control_panel().get_all_values()
+            values = {row[0]: row[1] for row in rows if len(row) >= 2 and row[0]}
+            st.session_state.sheet_dates = {
+                name: parse_sheet_date(values.get(name, ''))
+                for name in ('InvoiceStartDate', 'InvoiceEndDate', 'InvoiceDate')}
+        except Exception as error:
+            st.warning(f"Could not read the saved dates from Control_Panel: {error}")
+            return {}
+    return st.session_state.sheet_dates
+
+def save_date(name, value, pattern):
+    """Write a date to Control_Panel when it changes"""
+    stored = st.session_state.get('sheet_dates')
+    if stored is None or stored.get(name) == value:
+        return
+    try:
+        panel = open_control_panel()
+        names = panel.col_values(1)
+        row = len(names) - names[::-1].index(name)   # last one wins, as when read
+        panel.update_cell(row, 2, value.strftime(pattern))
+        stored[name] = value
+        st.caption(f"Saved {name} {value.strftime('%m/%d/%Y')} to Control_Panel.")
+    except Exception as error:
+        st.error(f"❌ {name} was NOT saved to the sheet: {error}")
 
 def clear_extraction_job():
     for name in ('ex_start', 'ex_next', 'ex_end', 'ex_try', 'ex_missed'):
@@ -1117,16 +1216,25 @@ with tab1:
     with col1:
         extraction_start_date = st.date_input(
             "Start Date",
-            value=last_month_start,
-            help="First day to extract emails from"
+            value=saved_dates().get('InvoiceStartDate') or last_month_start,
+            format="MM/DD/YYYY",
+            help="Billing period start. Saved to Control_Panel."
         )
 
     with col2:
         extraction_end_date = st.date_input(
             "End Date",
-            value=last_month_end,
-            help="Last day to extract emails from"
+            value=saved_dates().get('InvoiceEndDate') or last_month_end,
+            format="MM/DD/YYYY",
+            help="Billing period end. Saved to Control_Panel."
         )
+
+    st.caption("These dates are the billing period: they are remembered and used for processing and invoices.")
+    if extraction_start_date <= extraction_end_date:
+        save_date('InvoiceStartDate', extraction_start_date, '%Y-%m-%d')
+        save_date('InvoiceEndDate', extraction_end_date, '%Y-%m-%d')
+    else:
+        st.error("The start date is after the end date. Dates were not saved.")
 
     extraction_panel(extraction_start_date, extraction_end_date, col3)
 
@@ -1511,7 +1619,7 @@ with tab1:
                         unmatched_contacts.add(counterparty)
 
                     billed_minutes = actual_minutes
-                    billed_hours = round(billed_minutes / 60, 2)
+                    billed_hours = to_tenths(billed_minutes)
                     billed_amount = round(billed_hours * hourly_rate, 2)
                     year_month = email_date[:7] if email_date and len(email_date) >= 7 else ''
 
@@ -1522,9 +1630,9 @@ with tab1:
                         'Direction': direction,
                         'CounterpartyKey': counterparty,
                         'DisplayName': display_name,
-                        'ActualMinutes': actual_minutes,
-                        'BilledMinutes': billed_minutes,
+                        'ActualHours': to_tenths(actual_minutes),
                         'BilledHours': billed_hours,
+                        'RateApplied': hourly_rate,
                         'BilledAmount': billed_amount,
                         'Detail': email_summary,
                         'Role': party_side,
@@ -1572,7 +1680,7 @@ with tab1:
                             # Calculate billed minutes
                             if medium == 'Call':
                                 import math
-                                billed_minutes = math.ceil(actual_minutes / call_increment) * call_increment + call_wrapup
+                                billed_minutes = math.ceil((actual_minutes + call_wrapup) / call_increment) * call_increment
                                 detail = "Network"
                             else:  # Text - only outgoing texts are billed
                                 actual_minutes = text_minutes if str(direction).upper() == 'OUTGOING' else 0
@@ -1580,7 +1688,7 @@ with tab1:
                                 detail = ""
 
                             # Match contact
-                            contact_match = contacts_df[contacts_df['PhoneDigits'] == phone_number]
+                            contact_match = contacts_df[contacts_df['PhoneDigits'].map(phone_key) == phone_key(phone_number)]
 
                             if not contact_match.empty:
                                 client_group = contact_match.iloc[0]['ClientGroup']
@@ -1594,7 +1702,7 @@ with tab1:
                                 matched = 'N'
                                 unmatched_phones.add(phone_number)
 
-                            billed_hours = round(billed_minutes / 60, 10)
+                            billed_hours = to_tenths(billed_minutes)
                             billed_amount = round(billed_hours * hourly_rate, 2)
 
                             comm_fact_rows.append({
@@ -1604,9 +1712,9 @@ with tab1:
                                 'Direction': direction,
                                 'CounterpartyKey': phone_number,
                                 'DisplayName': display_name,
-                                'ActualMinutes': actual_minutes,
-                                'BilledMinutes': billed_minutes,
+                                'ActualHours': to_tenths(actual_minutes),
                                 'BilledHours': billed_hours,
+                                'RateApplied': hourly_rate,
                                 'BilledAmount': billed_amount,
                                 'Detail': detail,
                                 'Role': party_side,
@@ -1656,7 +1764,7 @@ with tab1:
 
             comm_fact_columns = [
                 'DateTime', 'YearMonth', 'Medium', 'Direction', 'CounterpartyKey',
-                'DisplayName', 'ActualMinutes', 'BilledMinutes', 'BilledHours',
+                'DisplayName', 'ActualHours', 'BilledHours', 'RateApplied',
                 'BilledAmount', 'Detail', 'Role', 'ClientGroup', 'PartySide',
                 'MatchedContact', 'Active'
             ]
@@ -1813,6 +1921,10 @@ with tab1:
     # New automated invoice features
     st.markdown("---")
     st.subheader("Step 5: Generate & Send Invoices (Automated)")
+    invoice_date_choice = st.date_input("Invoice date (printed on the invoice)", value=datetime.now().date(),
+                                        format="MM/DD/YYYY", key="invoice_date_choice")
+    saved_dates()
+    save_date('InvoiceDate', invoice_date_choice, '%m/%d/%Y')
 
     st.markdown("""
     **Generate professional PDF invoices and email them to clients!**
@@ -2771,7 +2883,7 @@ with tab3:
 
     ### Version Information
 
-    - **Version**: 2.0.3 (Rebuilt System)
+    - **Version**: 2.0.5 (Rebuilt System)
     - **Last Updated**: January 2026
     - **Status**: Production Ready
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.5 - 12/31/2026 (bekki)
+- Invoice: readable Type/Description/Contact/Hours columns; incoming and outgoing texts listed; "Additional Charges & Fees" always shown with a total.
+- Text numbers with a leading 1 now match Contacts (no text had matched a client).
+- The page's start/end dates are remembered and written to Control_Panel; Step 5 has an invoice date (defaults to today) that is written too.
+- Date column shows month/day; separate Email, Call and Text sections with subtotals and a grand total.
+- Why: David's review of the Irving Katz invoice.
+
+## 2.0.4 - 12/31/2026 (bekki)
+- Billing shows time as hours and tenths, rounded up to the next 6 minutes (Comm_Fact and invoices). Raw phone minutes are unchanged.
+- Calls: wrap-up minutes are added to the actual time, then rounded up once (was: round, then add, billing odd amounts such as 8 minutes).
+- Comm_Fact columns: ActualHours, BilledHours, RateApplied.
+
 ## 2.0.3 - 12/31/2026 (bekki)
 - A long date range now runs as a chain of about one-minute steps and continues by itself.
 - Progress is kept in the page address, so a reload or app restart resumes where it was. Stop button added.
